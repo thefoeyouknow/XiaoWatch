@@ -142,14 +142,34 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         watch_state_t s;
         ws_get(&s);
 
+        static int last_day = -1;
+        static int last_batt = -1;
+        static bool last_charging = false;
+        static uint32_t last_steps = 0xFFFFFFFF;
+        static bool last_ble = false;
+
         if (s.time_valid && s.time.tm_sec != last_sec) {
             last_sec = s.time.tm_sec;
             ui_update_time(s.time.tm_hour, s.time.tm_min, s.time.tm_sec);
-            ui_update_date(s.time.tm_year + 1900, s.time.tm_mon + 1,
-                           s.time.tm_mday, s.time.tm_wday);
-            ui_update_battery(s.batt_pct, s.charging);
-            ui_update_steps(s.steps, 10000);
-            ui_update_ble(s.ble_connected);
+
+            if (s.time.tm_mday != last_day) {
+                last_day = s.time.tm_mday;
+                ui_update_date(s.time.tm_year + 1900, s.time.tm_mon + 1,
+                               s.time.tm_mday, s.time.tm_wday);
+            }
+            if (s.batt_pct != last_batt || s.charging != last_charging) {
+                last_batt = s.batt_pct;
+                last_charging = s.charging;
+                ui_update_battery(s.batt_pct, s.charging);
+            }
+            if (s.steps != last_steps) {
+                last_steps = s.steps;
+                ui_update_steps(s.steps, 10000);
+            }
+            if (s.ble_connected != last_ble) {
+                last_ble = s.ble_connected;
+                ui_update_ble(s.ble_connected);
+            }
         }
 
         lv_timer_handler();

@@ -300,34 +300,39 @@ void ui_update_time(int hour, int min, int sec) {
     p_sec[1].y = 120 + (int16_t)(sinf(s_angle) * 110.0f);
     lv_line_set_points(g_line_sec, p_sec, 2);
 
-    /* Update Minute Hand */
-    float m_angle = (min * 6.0f - 90.0f) * (PI / 180.0f);
-    p_min[0].x = 120;
-    p_min[0].y = 120;
-    p_min[1].x = 120 + (int16_t)(cosf(m_angle) * 90.0f);
-    p_min[1].y = 120 + (int16_t)(sinf(m_angle) * 90.0f);
-    lv_line_set_points(g_line_min, p_min, 2);
+    static int last_min = -1;
+    if (min != last_min) {
+        last_min = min;
 
-    /* Update Hour Hand */
-    float h_val = (hour % 12) + (min / 60.0f);
-    float h_angle = (h_val * 30.0f - 90.0f) * (PI / 180.0f);
-    p_hour[0].x = 120;
-    p_hour[0].y = 120;
-    p_hour[1].x = 120 + (int16_t)(cosf(h_angle) * 60.0f);
-    p_hour[1].y = 120 + (int16_t)(sinf(h_angle) * 60.0f);
-    lv_line_set_points(g_line_hour, p_hour, 2);
+        /* Update Minute Hand */
+        float m_angle = (min * 6.0f - 90.0f) * (PI / 180.0f);
+        p_min[0].x = 120;
+        p_min[0].y = 120;
+        p_min[1].x = 120 + (int16_t)(cosf(m_angle) * 90.0f);
+        p_min[1].y = 120 + (int16_t)(sinf(m_angle) * 90.0f);
+        lv_line_set_points(g_line_min, p_min, 2);
 
-    /* Update Digital Clock (12-hour format) */
-    if (g_digital_clock && g_digital_colon && g_digital_minutes) {
-        char buf_h[8];
-        char buf_m[8];
-        int h12 = (hour % 12) ? (hour % 12) : 12;
-        snprintf(buf_h, sizeof(buf_h), "%d", h12);
-        snprintf(buf_m, sizeof(buf_m), "%02d", min);
-        lv_label_set_text(g_digital_clock, buf_h);
-        lv_label_set_text(g_digital_minutes, buf_m);
-        lv_obj_align_to(g_digital_clock, g_digital_colon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
-        lv_obj_align_to(g_digital_minutes, g_digital_colon, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+        /* Update Hour Hand */
+        float h_val = (hour % 12) + (min / 60.0f);
+        float h_angle = (h_val * 30.0f - 90.0f) * (PI / 180.0f);
+        p_hour[0].x = 120;
+        p_hour[0].y = 120;
+        p_hour[1].x = 120 + (int16_t)(cosf(h_angle) * 60.0f);
+        p_hour[1].y = 120 + (int16_t)(sinf(h_angle) * 60.0f);
+        lv_line_set_points(g_line_hour, p_hour, 2);
+
+        /* Update Digital Clock (12-hour format) */
+        if (g_digital_clock && g_digital_colon && g_digital_minutes) {
+            char buf_h[8];
+            char buf_m[8];
+            int h12 = (hour % 12) ? (hour % 12) : 12;
+            snprintf(buf_h, sizeof(buf_h), "%d", h12);
+            snprintf(buf_m, sizeof(buf_m), "%02d", min);
+            lv_label_set_text(g_digital_clock, buf_h);
+            lv_label_set_text(g_digital_minutes, buf_m);
+            lv_obj_align_to(g_digital_clock, g_digital_colon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
+            lv_obj_align_to(g_digital_minutes, g_digital_colon, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+        }
     }
 }
 

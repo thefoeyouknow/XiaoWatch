@@ -46,7 +46,7 @@
 
     mipi_dbi {
         compatible = "zephyr,mipi-dbi-spi";
-        spi-dev = <&spi2>;
+        spi-dev = <&spi3>;
         dc-gpios = <&gpio0 29 GPIO_ACTIVE_HIGH>; /* D3 / P0.29 */
         write-only;
         #address-cells = <1>;
@@ -55,7 +55,7 @@
         gc9a01: gc9a01@0 {
             compatible = "galaxycore,gc9x01x";
             reg = <0>;
-            mipi-max-frequency = <8000000>;
+            mipi-max-frequency = <32000000>;
             width = <240>;
             height = <240>;
             pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
@@ -110,10 +110,18 @@
     };
 };
 
-/* SPI2: Hardware CS pin for display */
-&spi2 {
+/* SPI3: High-speed 32MHz EasyDMA SPIM for GC9A01A display */
+&spi3 {
+    compatible = "nordic,nrf-spim";
     status = "okay";
+    pinctrl-0 = <&spi2_default>;
+    pinctrl-1 = <&spi2_sleep>;
+    pinctrl-names = "default", "sleep";
     cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; /* D1 / P0.03 */
+};
+
+&spi2 {
+    status = "disabled";
 };
 
 /* SAADC: Round Display battery voltage divider on D0 (P0.02 = AIN0) */

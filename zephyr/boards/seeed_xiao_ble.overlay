@@ -1,5 +1,5 @@
 /*
- * Devicetree overlay for XiaoWatch on Seeed XIAO nRF52840 (and Sense)
+ * Devicetree overlay for XiaoWatch on Seeed XIAO nRF52840 (seeed_xiao_ble)
  * Hardware:
  *   - Round GC9A01A 240x240 SPI display (CS: D1/P0.03, DC: D3/P0.29, BL: D6/P1.11)
  *   - CST816S Capacitive Touch (I2C: 0x2E, SDA: D4/P0.04, SCL: D5/P0.05, INT: D7/P1.12)
@@ -7,10 +7,18 @@
  *   - Battery Voltage Divider (ADC AIN0 on D0/P0.02)
  */
 
+#include <zephyr/dt-bindings/display/panel.h>
+#include <zephyr/dt-bindings/gpio/nordic-nrf-gpio.h>
+
 / {
     chosen {
         zephyr,display = &gc9a01;
-        zephyr,keyboard-scan = &cst816s;
+        zephyr,console = &usb_cdc_acm_uart;
+        zephyr,shell-uart = &usb_cdc_acm_uart;
+    };
+
+    zephyr,user {
+        io-channels = <&adc 0>;
     };
 
     aliases {
@@ -18,6 +26,14 @@
         touch0 = &cst816s;
         rtc0 = &pcf8563;
         backlight = &disp_bl;
+    };
+
+    lsm6ds3tr-c-en {
+        compatible = "regulator-fixed-sync", "regulator-fixed";
+        enable-gpios = <&gpio1 8 (NRF_GPIO_DRIVE_S0H1 | GPIO_ACTIVE_HIGH)>;
+        regulator-name = "LSM6DS3TR_C_EN";
+        regulator-boot-on;
+        startup-delay-us = <3000>;
     };
 
     leds {
@@ -28,17 +44,38 @@
         };
     };
 
-    vbatt {
-        compatible = "voltage-divider";
-        io-channels = <&adc 0>;
-        output-ohms = <100000>;
-        full-ohms = <200000>;
-        power-gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+    mipi_dbi {
+        compatible = "zephyr,mipi-dbi-spi";
+        spi-dev = <&spi3>;
+        dc-gpios = <&gpio0 29 GPIO_ACTIVE_HIGH>; /* D3 / P0.29 */
+        write-only;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        gc9a01: gc9a01@0 {
+            compatible = "galaxycore,gc9x01x";
+            reg = <0>;
+            mipi-max-frequency = <32000000>;
+            width = <240>;
+            height = <240>;
+            pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
+            display-inversion;
+        };
+    };
+
+    lvgl_pointer {
+        compatible = "zephyr,lvgl-pointer-input";
+        input = <&cst816s>;
     };
 };
 
-/* I2C0: External header D4 (SDA / P0.04), D5 (SCL / P0.05) */
-&i2c0 {
+/* Disable hardware UART0 so P1.11 (D6 Backlight) and P1.12 (D7 Touch INT) are free GPIOs */
+&uart0 {
+    status = "disabled";
+};
+
+/* I2C1: External header D4 (SDA / P0.04), D5 (SCL / P0.05) */
+&i2c1 {
     status = "okay";
     clock-frequency = <I2C_BITRATE_FAST>; /* 400kHz */
 
@@ -56,21 +93,35 @@
     };
 };
 
-/* SPI2 / SPIM2: Display interface */
-&spi2 {
+/* I2C0: Internal Sense IMU (P0.07 SDA, P0.27 SCL) */
+&i2c0 {
+    compatible = "nordic,nrf-twim";
     status = "okay";
-    cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; /* D1 / P0.03 */
+    pinctrl-0 = <&i2c0_default>;
+    pinctrl-1 = <&i2c0_sleep>;
+    pinctrl-names = "default", "sleep";
+    clock-frequency = <I2C_BITRATE_FAST>;
 
-    gc9a01: gc9a01@0 {
-        compatible = "waveshare,gc9a01";
-        reg = <0>;
-        spi-max-frequency = <32000000>;
-        cmd-data-gpios = <&gpio0 29 GPIO_ACTIVE_LOW>; /* D3 / P0.29 */
-        width = <240>;
-        height = <240>;
-        pixel-format = <0>; /* RGB565 */
+    lsm6ds3tr_c: lsm6ds3tr-c@6a {
+        compatible = "st,lsm6dsl";
+        reg = <0x6a>;
+        irq-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
         status = "okay";
     };
+};
+
+/* SPI3: High-speed 32MHz EasyDMA SPIM for GC9A01A display */
+&spi3 {
+    compatible = "nordic,nrf-spim";
+    status = "okay";
+    pinctrl-0 = <&spi2_default>;
+    pinctrl-1 = <&spi2_sleep>;
+    pinctrl-names = "default", "sleep";
+    cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; /* D1 / P0.03 */
+};
+
+&spi2 {
+    status = "disabled";
 };
 
 /* SAADC: Round Display battery voltage divider on D0 (P0.02 = AIN0) */
