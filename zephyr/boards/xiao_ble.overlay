@@ -10,7 +10,6 @@
 / {
     chosen {
         zephyr,display = &gc9a01;
-        zephyr,keyboard-scan = &cst816s;
     };
 
     aliases {
@@ -39,12 +38,23 @@
         gc9a01: gc9a01@0 {
             compatible = "galaxycore,gc9x01x";
             reg = <0>;
-            mipi-max-frequency = <32000000>;
+            mipi-max-frequency = <8000000>;
             width = <240>;
             height = <240>;
             pixel-format = <0>; /* RGB565 */
+            display-inversion;
         };
     };
+
+    lvgl_pointer {
+        compatible = "zephyr,lvgl-pointer-input";
+        input = <&cst816s>;
+    };
+};
+
+/* Disable hardware UART0 so P1.11 (D6 Backlight) and P1.12 (D7 Touch INT) are free GPIOs */
+&uart0 {
+    status = "disabled";
 };
 
 /* I2C1: External header D4 (SDA / P0.04), D5 (SCL / P0.05) */

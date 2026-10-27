@@ -1,6 +1,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/display.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/usb/usb_device.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/version.h>
@@ -13,6 +15,23 @@
 #include "sensors/rtc_sync.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
+
+/* Backlight GPIO (D6 / P1.11 on Seeed Round Display) */
+static const struct gpio_dt_spec bl = GPIO_DT_SPEC_GET_OR(DT_ALIAS(backlight), gpios, {0});
+
+static void backlight_init(void) {
+    if (bl.port && device_is_ready(bl.port)) {
+        int ret = gpio_pin_configure_dt(&bl, GPIO_OUTPUT_ACTIVE);
+        if (ret == 0) {
+            gpio_pin_set_dt(&bl, 1);
+            printk("[Backlight] Display backlight initialized & turned ON (P1.11 / D6)\n");
+            return;
+        }
+        printk("[Backlight] Failed to configure backlight pin (%d)\n", ret);
+    } else {
+        printk("[Backlight] Backlight GPIO device not ready\n");
+    }
+}
 
 /* Thread Stacks & Priorities */
 #define UI_STACK_SIZE       4096
@@ -44,15 +63,25 @@ static void on_ble_rx(const uint8_t *data, size_t len) {
 /* UI Thread: Drives LVGL rendering and touch event processing                 */
 /* -------------------------------------------------------------------------- */
 void ui_thread_entry(void *p1, void *p2, void *p3) {
+    printk("[UI] UI thread started\n");
+
+    /* Ensure backlight is ON immediately */
+    backlight_init();
+
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
     if (!device_is_ready(display_dev)) {
-        printk("[Error] Display device not ready!\n");
+        printk("[UI] ERROR: Display device not ready!\n");
     } else {
+        printk("[UI] Display device ready, turning blanking off...\n");
         display_blanking_off(display_dev);
     }
 
     ui_init();
 
+    /* Force immediate display refresh */
+    lv_refr_now(NULL);
+
+    printk("[UI] Entering LVGL main loop\n");
     while (1) {
         lv_timer_handler();
         k_msleep(5);
@@ -110,6 +139,10 @@ K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, 
                 SENSOR_PRIORITY, 0, 0);
 
 int main(void) {
+    if (IS_ENABLED(CONFIG_USB_DEVICE_STACK)) {
+        usb_enable(NULL);
+    }
+
     printk("\n=========================================\n");
     printk(" --- XiaoWatch Zephyr RTOS Starting ---  \n");
     printk(" Board: Seeed XIAO nRF52840 (xiao_ble)   \n");
