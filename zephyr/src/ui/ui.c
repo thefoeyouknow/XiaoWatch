@@ -18,6 +18,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 #include "ui.h"
 
@@ -27,12 +28,29 @@ LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 #define PI 3.14159265358979323846f
 #endif
 
-/* UI Objects */
+/* UI Objects (5-Tile Navigation Cross) */
 static lv_obj_t *tv;
-static lv_obj_t *tile_clock;
-static lv_obj_t *tile_notifs;
-static lv_obj_t *tile_activity;
-static lv_obj_t *tile_settings;
+static lv_obj_t *tile_center;  /* (1,1): Pilot Clock Face */
+static lv_obj_t *tile_top;     /* (1,0): Notification Drawer */
+static lv_obj_t *tile_bottom;  /* (1,2): Activity & Health */
+static lv_obj_t *tile_left;    /* (0,1): Settings & System Info */
+static lv_obj_t *tile_right;   /* (2,1): Quick Controls */
+
+/* Satellite Tile Widgets */
+static lv_obj_t *g_notif_sender_lbl = NULL;
+static lv_obj_t *g_notif_body_lbl = NULL;
+static lv_obj_t *g_act_steps_lbl = NULL;
+static lv_obj_t *g_act_bar = NULL;
+static lv_obj_t *g_settings_ble_lbl = NULL;
+static lv_obj_t *g_settings_bat_lbl = NULL;
+
+/* Debounced Gesture Detection State */
+static int16_t gesture_start_x = -1;
+static int16_t gesture_start_y = -1;
+static bool gesture_active = false;
+static bool gesture_triggered = false;
+static lv_indev_t *g_pointer_indev = NULL;
+static void (*orig_pointer_read_cb)(struct _lv_indev_drv_t *drv, lv_indev_data_t *data) = NULL;
 
 /* Analog Face Elements */
 static lv_obj_t *g_line_hour;
@@ -241,53 +259,310 @@ static void build_pilot_face(lv_obj_t *parent) {
     lv_obj_clear_flag(pivot, LV_OBJ_FLAG_SCROLLABLE);
 }
 
-void ui_init(void) {
-    LOG_INF("Initializing XiaoWatch Authentic Pilot Face...");
+/* --- Debounced Gesture Detection Hook (Replicating proven XiaoWatch logic) --- */
+static void gesture_indev_read_cb(struct _lv_indev_drv_t *drv, lv_indev_data_t *data) {
+    if (orig_pointer_read_cb) {
+        orig_pointer_read_cb(drv, data);
+    }
 
-    /* Active screen: solid black, no scrollbars */
+    if (!g_pointer_indev) {
+        g_pointer_indev = lv_indev_get_act();
+    }
+
+    if (data->state == LV_INDEV_STATE_PRESSED) {
+        if (!gesture_active && !gesture_triggered) {
+            gesture_start_x = data->point.x;
+            gesture_start_y = data->point.y;
+            gesture_active = true;
+        } else if (gesture_active && !gesture_triggered) {
+            int16_t delta_x = data->point.x - gesture_start_x;
+            int16_t delta_y = data->point.y - gesture_start_y;
+            const int16_t GESTURE_THRESHOLD = 40;
+
+            if (abs(delta_x) > GESTURE_THRESHOLD || abs(delta_y) > GESTURE_THRESHOLD) {
+                gesture_triggered = true;
+                gesture_active = false;
+
+                if (notif_modal == NULL && tv != NULL) {
+                    lv_obj_t *cur = lv_tileview_get_tile_act(tv);
+                    if (abs(delta_x) > abs(delta_y)) {
+                        /* Horizontal gesture */
+                        if (delta_x > 0) {
+                            /* Swipe right */
+                            if (cur == tile_center && tile_left) {
+                                lv_obj_set_tile(tv, tile_left, LV_ANIM_ON);
+                            } else if (cur == tile_right && tile_center) {
+                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            }
+                        } else {
+                            /* Swipe left */
+                            if (cur == tile_center && tile_right) {
+                                lv_obj_set_tile(tv, tile_right, LV_ANIM_ON);
+                            } else if (cur == tile_left && tile_center) {
+                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            }
+                        }
+                    } else {
+                        /* Vertical gesture */
+                        if (delta_y > 0) {
+                            /* Swipe down (pull down notifications drawer) */
+                            if (cur == tile_center && tile_top) {
+                                lv_obj_set_tile(tv, tile_top, LV_ANIM_ON);
+                            } else if (cur == tile_bottom && tile_center) {
+                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            }
+                        } else {
+                            /* Swipe up (push up activity tile) */
+                            if (cur == tile_center && tile_bottom) {
+                                lv_obj_set_tile(tv, tile_bottom, LV_ANIM_ON);
+                            } else if (cur == tile_top && tile_center) {
+                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            }
+                        }
+                    }
+                }
+
+                if (g_pointer_indev) {
+                    lv_indev_wait_release(g_pointer_indev);
+                }
+            }
+        }
+    } else {
+        /* Touch released - reset gesture tracking */
+        gesture_active = false;
+        gesture_triggered = false;
+        gesture_start_x = -1;
+        gesture_start_y = -1;
+    }
+}
+
+/* --- Build Satellite Tile: Top (Notifications Drawer) --- */
+static void build_notif_tile(lv_obj_t *parent) {
+    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(parent, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t *title = lv_label_create(parent);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0x00E5FF), 0);
+    lv_label_set_text(title, "NOTIFICATIONS");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_size(card, 204, 110);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 6);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x181822), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x2A2A3C), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    g_notif_sender_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(g_notif_sender_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_notif_sender_lbl, lv_color_hex(0x00FF88), 0);
+    lv_label_set_text(g_notif_sender_lbl, "No New Alerts");
+    lv_obj_align(g_notif_sender_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    g_notif_body_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(g_notif_body_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_notif_body_lbl, lv_color_hex(0xCCCCCC), 0);
+    lv_label_set_long_mode(g_notif_body_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(g_notif_body_lbl, 180);
+    lv_label_set_text(g_notif_body_lbl, "Notifications from Gadgetbridge will appear here.");
+    lv_obj_align(g_notif_body_lbl, LV_ALIGN_TOP_LEFT, 0, 24);
+
+    lv_obj_t *hint = lv_label_create(parent);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x666666), 0);
+    lv_label_set_text(hint, "^ Swipe UP to Clock ^");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -14);
+}
+
+/* --- Build Satellite Tile: Bottom (Activity & Health) --- */
+static void build_activity_tile(lv_obj_t *parent) {
+    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(parent, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t *title = lv_label_create(parent);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0x00E5FF), 0);
+    lv_label_set_text(title, "ACTIVITY & HEALTH");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    g_act_steps_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_act_steps_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(g_act_steps_lbl, lv_color_white(), 0);
+    lv_label_set_text(g_act_steps_lbl, "0");
+    lv_obj_align(g_act_steps_lbl, LV_ALIGN_CENTER, 0, -20);
+
+    lv_obj_t *sub = lv_label_create(parent);
+    lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(0x888888), 0);
+    lv_label_set_text(sub, "Steps / Goal: 10,000");
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 10);
+
+    g_act_bar = lv_bar_create(parent);
+    lv_obj_set_size(g_act_bar, 160, 8);
+    lv_obj_align(g_act_bar, LV_ALIGN_CENTER, 0, 28);
+    lv_bar_set_range(g_act_bar, 0, 10000);
+    lv_bar_set_value(g_act_bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(g_act_bar, lv_color_hex(0x222233), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_act_bar, lv_color_hex(0x00E5FF), LV_PART_INDICATOR);
+
+    lv_obj_t *hint = lv_label_create(parent);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x666666), 0);
+    lv_label_set_text(hint, "v Swipe DOWN to Clock v");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -14);
+}
+
+/* --- Build Satellite Tile: Left (Settings & About) --- */
+static void build_settings_tile(lv_obj_t *parent) {
+    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(parent, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t *title = lv_label_create(parent);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0x00FF88), 0);
+    lv_label_set_text(title, "SETTINGS & ABOUT");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_size(card, 204, 120);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 8);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x181822), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x2A2A3C), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *info = lv_label_create(card);
+    lv_obj_set_style_text_font(info, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(info, lv_color_white(), 0);
+    lv_label_set_text(info,
+        "Firmware: XiaoWatch v2.0\n"
+        "OS: Zephyr RTOS\n"
+        "SoC: nRF52840 (64MHz)\n"
+        "Display: 32MHz EasyDMA\n"
+        "BLE: Gadgetbridge NUS");
+    lv_obj_align(info, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    lv_obj_t *hint = lv_label_create(parent);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x666666), 0);
+    lv_label_set_text(hint, "Swipe RIGHT to Clock >");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -14);
+}
+
+/* --- Build Satellite Tile: Right (Quick Controls & System Info) --- */
+static void build_controls_tile(lv_obj_t *parent) {
+    lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(parent, LV_SCROLLBAR_MODE_OFF);
+
+    lv_obj_t *title = lv_label_create(parent);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0xFFB300), 0);
+    lv_label_set_text(title, "QUICK CONTROLS");
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
+
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_size(card, 204, 120);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 8);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x181822), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x2A2A3C), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 8, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+
+    g_settings_ble_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(g_settings_ble_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_settings_ble_lbl, lv_color_white(), 0);
+    lv_label_set_text(g_settings_ble_lbl, "BLE: Advertising");
+    lv_obj_align(g_settings_ble_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    g_settings_bat_lbl = lv_label_create(card);
+    lv_obj_set_style_text_font(g_settings_bat_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_settings_bat_lbl, lv_color_white(), 0);
+    lv_label_set_text(g_settings_bat_lbl, "Battery: --");
+    lv_obj_align(g_settings_bat_lbl, LV_ALIGN_TOP_LEFT, 0, 22);
+
+    lv_obj_t *info2 = lv_label_create(card);
+    lv_obj_set_style_text_font(info2, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(info2, lv_color_hex(0xAAAAAA), 0);
+    lv_label_set_text(info2,
+        "RTC: PCF8563 (Active)\n"
+        "Touch: CST816S (Active)\n"
+        "Sleep Inactivity: 30s");
+    lv_obj_align(info2, LV_ALIGN_TOP_LEFT, 0, 44);
+
+    lv_obj_t *hint = lv_label_create(parent);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x666666), 0);
+    lv_label_set_text(hint, "< Swipe LEFT to Clock");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -14);
+}
+
+void ui_init(void) {
+    LOG_INF("Initializing XiaoWatch Authentic Pilot Face & Gesture Navigation...");
+
+    /* Active screen: solid black, non-scrollable */
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_black(), 0);
     lv_obj_set_style_bg_opa(lv_scr_act(), LV_OPA_COVER, 0);
     lv_obj_clear_flag(lv_scr_act(), LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(lv_scr_act(), LV_SCROLLBAR_MODE_OFF);
 
-    /* Create 4-direction Tileview: no scrollbars */
+    /* Create 5-direction Cross Tileview with NO scrollbars */
     tv = lv_tileview_create(lv_scr_act());
     lv_obj_set_style_bg_color(tv, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(tv, LV_OPA_COVER, 0);
     lv_obj_set_scrollbar_mode(tv, LV_SCROLLBAR_MODE_OFF);
 
-    /* Center Tile: Pilot Clock (non-scrollable, scrollbar off) */
-    tile_clock = lv_tileview_add_tile(tv, 0, 0, LV_DIR_ALL);
-    lv_obj_clear_flag(tile_clock, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scrollbar_mode(tile_clock, LV_SCROLLBAR_MODE_OFF);
-    build_pilot_face(tile_clock);
+    /* Hide scroll bars completely */
+    lv_obj_set_style_bg_opa(tv, LV_OPA_0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_border_width(tv, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(tv, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_height(tv, 0, LV_PART_SCROLLBAR);
 
-    /* Top Tile: Notifications */
-    tile_notifs = lv_tileview_add_tile(tv, 0, 1, LV_DIR_BOTTOM);
-    lv_obj_set_scrollbar_mode(tile_notifs, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_t *lbl_n = lv_label_create(tile_notifs);
-    lv_obj_set_style_text_color(lbl_n, lv_color_white(), 0);
-    lv_label_set_text(lbl_n, "No Notifications\n\nSwipe DOWN to Clock");
-    lv_obj_align(lbl_n, LV_ALIGN_CENTER, 0, 0);
+    /* Snap to center */
+    lv_obj_set_scroll_snap_x(tv, LV_SCROLL_SNAP_CENTER);
+    lv_obj_set_scroll_snap_y(tv, LV_SCROLL_SNAP_CENTER);
 
-    /* Right Tile: Activity */
-    tile_activity = lv_tileview_add_tile(tv, 1, 0, LV_DIR_LEFT);
-    lv_obj_set_scrollbar_mode(tile_activity, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_t *lbl_a = lv_label_create(tile_activity);
-    lv_obj_set_style_text_color(lbl_a, lv_color_hex(0x00E5FF), 0);
-    lv_label_set_text(lbl_a, "Activity & Health\n\nDaily Goal: 10,000\nSwipe LEFT to Clock");
-    lv_obj_align(lbl_a, LV_ALIGN_CENTER, 0, 0);
+    /* Disable automatic drag-scrolling - we handle debounced gestures manually */
+    lv_obj_set_scroll_dir(tv, LV_DIR_NONE);
 
-    /* Left Tile: Settings */
-    tile_settings = lv_tileview_add_tile(tv, 2, 0, LV_DIR_RIGHT);
-    lv_obj_set_scrollbar_mode(tile_settings, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_t *lbl_s = lv_label_create(tile_settings);
-    lv_obj_set_style_text_color(lbl_s, lv_color_white(), 0);
-    lv_label_set_text(lbl_s, "XiaoWatch v2.0\nZephyr RTOS\nSeeed nRF52840\n\nSwipe RIGHT to Clock");
-    lv_obj_align(lbl_s, LV_ALIGN_CENTER, 0, 0);
+    /* Cross Tile Grid: All tiles created with LV_DIR_NONE to lock free-scrolling */
+    tile_top    = lv_tileview_add_tile(tv, 1, 0, LV_DIR_NONE); /* (1,0): Notifications */
+    tile_center = lv_tileview_add_tile(tv, 1, 1, LV_DIR_NONE); /* (1,1): Pilot Clock */
+    tile_bottom = lv_tileview_add_tile(tv, 1, 2, LV_DIR_NONE); /* (1,2): Activity & Health */
+    tile_left   = lv_tileview_add_tile(tv, 0, 1, LV_DIR_NONE); /* (0,1): Settings & About */
+    tile_right  = lv_tileview_add_tile(tv, 2, 1, LV_DIR_NONE); /* (2,1): Quick Controls */
 
-    LOG_INF("Pilot Face UI Initialized successfully");
+    /* Build tile content */
+    build_pilot_face(tile_center);
+    build_notif_tile(tile_top);
+    build_activity_tile(tile_bottom);
+    build_settings_tile(tile_left);
+    build_controls_tile(tile_right);
+
+    /* Start on center Watch Face */
+    lv_obj_set_tile(tv, tile_center, LV_ANIM_OFF);
+    lv_obj_set_scroll_dir(tv, LV_DIR_NONE);
+
+    /* Hook the registered pointer indev driver for debounced gesture detection */
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    while (in) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
+            g_pointer_indev = in;
+            orig_pointer_read_cb = in->driver->read_cb;
+            in->driver->read_cb = gesture_indev_read_cb;
+            LOG_INF("Hooked pointer indev (%p) with debounced gesture handler", in);
+            break;
+        }
+        in = lv_indev_get_next(in);
+    }
+
+    LOG_INF("Pilot Face UI & 5-Tile Navigation Initialized successfully");
 }
+
 
 void ui_update_time(int hour, int min, int sec) {
     if (!g_line_sec || !g_line_min || !g_line_hour) return;
@@ -381,23 +656,42 @@ void ui_update_battery(int pct, bool charging) {
             lv_obj_set_style_bg_color(g_bat_bars[i], lv_color_hex(0x444444), 0);
         }
     }
+
+    if (g_settings_bat_lbl) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "Battery: %d%% (%s)", pct, charging ? "Chg" : "Dischg");
+        lv_label_set_text(g_settings_bat_lbl, buf);
+    }
 }
 
 void ui_update_steps(uint32_t steps, uint32_t goal) {
-    if (!g_label_steps) return;
-    char buf[32];
-    snprintf(buf, sizeof(buf), "Steps: %u", steps);
-    lv_label_set_text(g_label_steps, buf);
+    if (g_label_steps) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "Steps: %u", steps);
+        lv_label_set_text(g_label_steps, buf);
+    }
+    if (g_act_steps_lbl) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%u", steps);
+        lv_label_set_text(g_act_steps_lbl, buf);
+    }
+    if (g_act_bar && goal > 0) {
+        lv_bar_set_value(g_act_bar, steps > goal ? goal : steps, LV_ANIM_OFF);
+    }
 }
 
 void ui_update_ble(bool connected) {
-    if (!g_label_ble) return;
-    if (connected) {
-        lv_obj_set_style_text_color(g_label_ble, lv_color_hex(0x00E676), 0);
-        lv_label_set_text(g_label_ble, "BLE: SYNC");
-    } else {
-        lv_obj_set_style_text_color(g_label_ble, lv_color_hex(0x888888), 0);
-        lv_label_set_text(g_label_ble, "BLE: ADV");
+    if (g_label_ble) {
+        if (connected) {
+            lv_obj_set_style_text_color(g_label_ble, lv_color_hex(0x00E676), 0);
+            lv_label_set_text(g_label_ble, "BLE: SYNC");
+        } else {
+            lv_obj_set_style_text_color(g_label_ble, lv_color_hex(0x888888), 0);
+            lv_label_set_text(g_label_ble, "BLE: ADV");
+        }
+    }
+    if (g_settings_ble_lbl) {
+        lv_label_set_text(g_settings_ble_lbl, connected ? "BLE: Connected (NUS)" : "BLE: Advertising");
     }
 }
 
@@ -409,6 +703,17 @@ static void notif_dismiss_cb(lv_event_t *e) {
 }
 
 void ui_show_notification(const char *sender, const char *title, const char *body) {
+    /* Update persistent drawer on tile_top */
+    if (g_notif_sender_lbl) {
+        lv_label_set_text(g_notif_sender_lbl, sender ? sender : "Notification");
+    }
+    if (g_notif_body_lbl) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "%s\n%s", title ? title : "", body ? body : "");
+        lv_label_set_text(g_notif_body_lbl, buf);
+    }
+
+    /* Show modal popup card on top layer */
     if (notif_modal) {
         lv_obj_del(notif_modal);
         notif_modal = NULL;
@@ -452,4 +757,5 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
     lv_obj_set_style_text_font(lbl_tap, &lv_font_montserrat_12, 0);
     lv_label_set_text(lbl_tap, "Tap card to dismiss");
     lv_obj_align(lbl_tap, LV_ALIGN_BOTTOM_MID, 0, -2);
+
 }
