@@ -15,7 +15,6 @@ target_sources(app PRIVATE
     src/watch_state.c
     src/ui/ui.c
     src/ui/fontawesome.c
-    src/ui/Teams.c
     src/ble/ble_nus.c
     src/ble/gadgetbridge.c
     src/sensors/battery.c

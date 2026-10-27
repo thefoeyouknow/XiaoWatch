@@ -95,11 +95,41 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
     .recycled = recycled,
 };
 
+/* Authentication & Pairing Callbacks for Android / Gadgetbridge */
+static void auth_pairing_confirm(struct bt_conn *conn) {
+    int err = bt_conn_auth_pairing_confirm(conn);
+    LOG_INF("BLE pairing confirm: %d", err);
+}
+
+static void auth_cancel(struct bt_conn *conn) {
+    LOG_WRN("BLE pairing cancelled");
+}
+
+static struct bt_conn_auth_cb auth_callbacks = {
+    .pairing_confirm = auth_pairing_confirm,
+    .cancel = auth_cancel,
+};
+
+static void pairing_complete(struct bt_conn *conn, bool bonded) {
+    LOG_INF("BLE pairing complete (bonded: %d)", bonded);
+}
+
+static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason) {
+    LOG_WRN("BLE pairing failed (reason %d)", reason);
+}
+
+static struct bt_conn_auth_info_cb auth_info_callbacks = {
+    .pairing_complete = pairing_complete,
+    .pairing_failed = pairing_failed,
+};
+
+/* Advertising data: Service UUID MUST be in ad[] for Gadgetbridge ScanFilter */
 static const struct bt_data ad[] = {
     BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
     BT_DATA_BYTES(BT_DATA_UUID128_ALL, BT_UUID_NUS_VAL),
 };
 
+/* Scan response: Device name for Android device discovery */
 static const struct bt_data sd[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 };
@@ -117,14 +147,23 @@ static void hello_work_fn(struct k_work *work) {
     watch_state_t s;
     ws_get(&s);
     gadgetbridge_tx_version();
-    k_msleep(50);
+    k_msleep(150);
     gadgetbridge_tx_status(s.batt_pct, s.charging);
 }
 
 int ble_nus_init(ble_nus_received_cb_t rx_callback) {
     on_rx_callback = rx_callback;
 
-    int err = bt_enable(NULL);
+    int err = bt_conn_auth_cb_register(&auth_callbacks);
+    if (err) {
+        LOG_WRN("Failed to register auth callbacks (err %d)", err);
+    }
+    err = bt_conn_auth_info_cb_register(&auth_info_callbacks);
+    if (err) {
+        LOG_WRN("Failed to register auth info callbacks (err %d)", err);
+    }
+
+    err = bt_enable(NULL);
     if (err) {
         LOG_ERR("Bluetooth init failed (err %d)", err);
         return err;
@@ -153,6 +192,7 @@ int ble_nus_send(const uint8_t *data, size_t len) {
         if (err) return err;
         data += n;
         len -= n;
+        if (len > 0) k_msleep(20);
     }
     return 0;
 }

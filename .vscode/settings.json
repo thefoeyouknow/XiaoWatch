@@ -2,5 +2,6 @@
     "C_Cpp.default.compilerPath": "",
     "chat.tools.terminal.autoApprove": {
         "ForEach-Object": true
-    }
+    },
+    "cmake.sourceDirectory": "C:/Users/MikeS/Documents/Arduino/XiaoWatch/zephyr"
 }

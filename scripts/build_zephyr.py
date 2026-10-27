@@ -74,6 +74,9 @@ def main():
     ]
     subprocess.run(conv_cmd, check=True)
     print(f"UF2 Generated: {uf2_path} ({os.path.getsize(uf2_path)} bytes)")
+    root_uf2 = os.path.join(PROJECT_DIR, "zephyr.uf2")
+    shutil.copyfile(uf2_path, root_uf2)
+    print(f"Copied to root: {root_uf2}")
 
     # 3. Flash to Xiao via upload_xiao.py
     print(f"\n[3/3] Looking for connected Xiao nRF52840...")

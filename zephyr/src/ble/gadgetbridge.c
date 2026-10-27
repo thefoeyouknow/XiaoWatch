@@ -90,19 +90,23 @@ static bool parse_tz_minutes(const char *line, int *tz_min) {
     return true;
 }
 
+static int s_tz_min = 0;
+
 static void handle_set_time(const char *line) {
     const char *p = strstr(line, "setTime(");
     if (!p) return;
     long long epoch = strtoll(p + strlen("setTime("), NULL, 10);
+    if (epoch > 100000000000LL) {
+        epoch /= 1000LL; /* Convert ms to seconds if needed */
+    }
     if (epoch < 1600000000LL) {
         LOG_WRN("Ignoring implausible setTime(%lld)", epoch);
         return;
     }
 
-    int tz_min = 0;
-    parse_tz_minutes(line, &tz_min);
+    parse_tz_minutes(line, &s_tz_min);
 
-    time_t local = (time_t)(epoch + (long long)tz_min * 60);
+    time_t local = (time_t)(epoch + (long long)s_tz_min * 60);
     struct tm tm_local;
     gmtime_r(&local, &tm_local);
 
@@ -110,7 +114,7 @@ static void handle_set_time(const char *line) {
     ws_set_time(&tm_local);
     LOG_INF("Time synced from Gadgetbridge: %04d-%02d-%02d %02d:%02d:%02d (tz %+d min, rtc %d)",
             tm_local.tm_year + 1900, tm_local.tm_mon + 1, tm_local.tm_mday,
-            tm_local.tm_hour, tm_local.tm_min, tm_local.tm_sec, tz_min, ret);
+            tm_local.tm_hour, tm_local.tm_min, tm_local.tm_sec, s_tz_min, ret);
 }
 
 static void handle_gb_json(const char *json) {
@@ -138,32 +142,52 @@ static void handle_gb_json(const char *json) {
 }
 
 static void process_line(const char *line) {
+    LOG_INF("GB RX line: %s", line);
     if (strstr(line, "setTime(")) {
         handle_set_time(line);
+    } else if (strstr(line, "setTimeZone(")) {
+        if (parse_tz_minutes(line, &s_tz_min)) {
+            LOG_INF("GB Timezone set to %+d minutes", s_tz_min);
+        }
     }
     const char *gb = strstr(line, "GB(");
     if (gb) {
         handle_gb_json(gb + 3);
+    } else if (line[0] == '{') {
+        handle_gb_json(line);
+    } else if (strstr(line, "echo(")) {
+        /* Bangle.js prompt response for Gadgetbridge initialization handshake */
+        const char *prompt = "\r\n>";
+        ble_nus_send((const uint8_t *)prompt, strlen(prompt));
     }
 }
 
 void gadgetbridge_process_rx(const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; i++) {
         char c = (char)data[i];
+        if (c == 0x03) {
+            /* Ctrl-C break from Espruino: reply with prompt */
+            const char *prompt = "\r\n>";
+            ble_nus_send((const uint8_t *)prompt, strlen(prompt));
+            rx_idx = 0;
+            continue;
+        }
         if (c == '\n') {
             if (rx_idx > 0) {
                 rx_buffer[rx_idx] = '\0';
                 process_line(rx_buffer);
                 rx_idx = 0;
             }
-        } else if ((unsigned char)c < 0x20) {
-            /* Skip \x10 (Espruino "echo off") and other control chars */
+        } else if ((unsigned char)c < 0x20 && c != '\r') {
+            /* Skip \x10 (Espruino "echo off") and control chars */
             continue;
-        } else if (rx_idx < sizeof(rx_buffer) - 1) {
-            rx_buffer[rx_idx++] = c;
-        } else {
-            LOG_WRN("GB RX overflow, dropping line");
-            rx_idx = 0;
+        } else if (c != '\r') {
+            if (rx_idx < sizeof(rx_buffer) - 1) {
+                rx_buffer[rx_idx++] = c;
+            } else {
+                LOG_WRN("GB RX overflow, dropping line");
+                rx_idx = 0;
+            }
         }
     }
 }
@@ -176,22 +200,25 @@ static void gb_send(const char *buf, int len) {
 
 void gadgetbridge_tx_status(int battery_pct, bool charging) {
     char buf[64];
-    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"status\",\"bat\":%d,\"chg\":%d}\n",
+    /* Trailing space before \n is a mandatory workaround for Gadgetbridge line substring bug */
+    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"status\",\"bat\":%d,\"chg\":%d} \n",
                           battery_pct, charging ? 1 : 0));
 }
 
 void gadgetbridge_tx_version(void) {
     char buf[80];
+    /* Match exact working version response from Arduino baseline */
     gb_send(buf, snprintf(buf, sizeof(buf),
-                          "{\"t\":\"ver\",\"fw\":\"2.0.0-zephyr\",\"hw\":\"BANGLEJS\"}\n"));
+                          "{\"t\":\"ver\",\"fw\":\"1.1.023\",\"hw\":\"BANGLEJS\"} \n"));
 }
 
 void gadgetbridge_tx_activity(uint32_t steps) {
     char buf[64];
-    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"act\",\"stp\":%u,\"hrm\":0,\"rt\":0}\n", steps));
+    gb_send(buf, snprintf(buf, sizeof(buf),
+                          "{\"t\":\"act\",\"stp\":%u,\"hrm\":0,\"rt\":0} \n", steps));
 }
 
 void gadgetbridge_tx_music_cmd(const char *command) {
     char buf[64];
-    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"music\",\"n\":\"%s\"}\n", command));
+    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"music\",\"n\":\"%s\"} \n", command));
 }

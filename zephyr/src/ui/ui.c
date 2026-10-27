@@ -11,7 +11,7 @@
  *   - Complication 3 o'clock: Month & Date Box (green border, white number)
  *   - Complication 12 o'clock: Digital Clock (grey, centered on colon)
  *   - Complication 6 o'clock: 5-Segment Battery Gauge (dynamic colors)
- *   - Center/Subdial: Steps Counter and Teams presence / BLE status
+ *   - Center/Subdial: Steps Counter and BLE status
  *   - Modal Notification Card for incoming Gadgetbridge alerts
  */
 
@@ -60,7 +60,6 @@ static lv_obj_t *g_bat_bars[5];
 
 /* Steps & Status Complications */
 static lv_obj_t *g_label_steps;
-static lv_obj_t *lbl_teams;
 static lv_obj_t *g_label_ble;
 
 /* Notification Popup */
@@ -170,12 +169,12 @@ static void build_pilot_face(lv_obj_t *parent) {
     lv_obj_center(g_label_date_num);
     lv_label_set_text(g_label_date_num, "--");
 
-    /* 5. Digital Clock Complication (y=55) */
+    /* 5. Digital Clock Complication (y=48, balanced top spacing) */
     g_digital_colon = lv_label_create(parent);
     lv_obj_set_style_text_font(g_digital_colon, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(g_digital_colon, lv_color_hex(0x888888), 0);
     lv_label_set_text(g_digital_colon, ":");
-    lv_obj_align(g_digital_colon, LV_ALIGN_TOP_MID, 0, 55);
+    lv_obj_align(g_digital_colon, LV_ALIGN_TOP_MID, 0, 48);
 
     g_digital_clock = lv_label_create(parent);
     lv_obj_set_style_text_font(g_digital_clock, &lv_font_montserrat_20, 0);
@@ -189,14 +188,7 @@ static void build_pilot_face(lv_obj_t *parent) {
     lv_label_set_text(g_digital_minutes, "00");
     lv_obj_align_to(g_digital_minutes, g_digital_colon, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
 
-    /* 6. Teams Status Icon (Top Center, above digital time) */
-    lbl_teams = lv_label_create(parent);
-    lv_obj_set_style_text_font(lbl_teams, &Teams, 0);
-    lv_obj_set_style_text_color(lbl_teams, lv_palette_main(LV_PALETTE_GREEN), 0);
-    lv_label_set_text(lbl_teams, "9");
-    lv_obj_align(lbl_teams, LV_ALIGN_TOP_MID, 0, 24);
-
-    /* 7. Steps & BLE Status Indicator (Between center and battery) */
+    /* 6. Steps & BLE Status Indicator (Between center and battery) */
     g_label_steps = lv_label_create(parent);
     lv_obj_set_style_text_font(g_label_steps, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(g_label_steps, lv_color_hex(0x00E5FF), 0);
@@ -252,21 +244,27 @@ static void build_pilot_face(lv_obj_t *parent) {
 void ui_init(void) {
     LOG_INF("Initializing XiaoWatch Authentic Pilot Face...");
 
-    /* Active screen in solid black */
+    /* Active screen: solid black, no scrollbars */
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_black(), 0);
     lv_obj_set_style_bg_opa(lv_scr_act(), LV_OPA_COVER, 0);
+    lv_obj_clear_flag(lv_scr_act(), LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(lv_scr_act(), LV_SCROLLBAR_MODE_OFF);
 
-    /* Create 4-direction Tileview */
+    /* Create 4-direction Tileview: no scrollbars */
     tv = lv_tileview_create(lv_scr_act());
     lv_obj_set_style_bg_color(tv, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(tv, LV_OPA_COVER, 0);
+    lv_obj_set_scrollbar_mode(tv, LV_SCROLLBAR_MODE_OFF);
 
-    /* Center Tile: Pilot Clock */
+    /* Center Tile: Pilot Clock (non-scrollable, scrollbar off) */
     tile_clock = lv_tileview_add_tile(tv, 0, 0, LV_DIR_ALL);
+    lv_obj_clear_flag(tile_clock, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(tile_clock, LV_SCROLLBAR_MODE_OFF);
     build_pilot_face(tile_clock);
 
     /* Top Tile: Notifications */
     tile_notifs = lv_tileview_add_tile(tv, 0, 1, LV_DIR_BOTTOM);
+    lv_obj_set_scrollbar_mode(tile_notifs, LV_SCROLLBAR_MODE_OFF);
     lv_obj_t *lbl_n = lv_label_create(tile_notifs);
     lv_obj_set_style_text_color(lbl_n, lv_color_white(), 0);
     lv_label_set_text(lbl_n, "No Notifications\n\nSwipe DOWN to Clock");
@@ -274,6 +272,7 @@ void ui_init(void) {
 
     /* Right Tile: Activity */
     tile_activity = lv_tileview_add_tile(tv, 1, 0, LV_DIR_LEFT);
+    lv_obj_set_scrollbar_mode(tile_activity, LV_SCROLLBAR_MODE_OFF);
     lv_obj_t *lbl_a = lv_label_create(tile_activity);
     lv_obj_set_style_text_color(lbl_a, lv_color_hex(0x00E5FF), 0);
     lv_label_set_text(lbl_a, "Activity & Health\n\nDaily Goal: 10,000\nSwipe LEFT to Clock");
@@ -281,6 +280,7 @@ void ui_init(void) {
 
     /* Left Tile: Settings */
     tile_settings = lv_tileview_add_tile(tv, 2, 0, LV_DIR_RIGHT);
+    lv_obj_set_scrollbar_mode(tile_settings, LV_SCROLLBAR_MODE_OFF);
     lv_obj_t *lbl_s = lv_label_create(tile_settings);
     lv_obj_set_style_text_color(lbl_s, lv_color_white(), 0);
     lv_label_set_text(lbl_s, "XiaoWatch v2.0\nZephyr RTOS\nSeeed nRF52840\n\nSwipe RIGHT to Clock");
@@ -416,6 +416,8 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
     lv_obj_set_style_border_color(notif_modal, lv_color_hex(0x00E5FF), 0);
     lv_obj_set_style_border_width(notif_modal, 2, 0);
     lv_obj_set_style_radius(notif_modal, 14, 0);
+    lv_obj_clear_flag(notif_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(notif_modal, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(notif_modal, notif_dismiss_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *lbl_from = lv_label_create(notif_modal);
@@ -445,24 +447,4 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
     lv_obj_set_style_text_font(lbl_tap, &lv_font_montserrat_12, 0);
     lv_label_set_text(lbl_tap, "Tap card to dismiss");
     lv_obj_align(lbl_tap, LV_ALIGN_BOTTOM_MID, 0, -2);
-}
-
-void ui_set_teams_status(uint8_t status) {
-    if (!lbl_teams) return;
-    lv_color_t color;
-    switch (status) {
-        case TEAMS_STATUS_AVAILABLE:
-            color = lv_palette_main(LV_PALETTE_GREEN);
-            break;
-        case TEAMS_STATUS_IN_MEETING:
-            color = lv_palette_main(LV_PALETTE_RED);
-            break;
-        case TEAMS_STATUS_DND:
-            color = lv_palette_main(LV_PALETTE_PURPLE);
-            break;
-        default:
-            color = lv_palette_main(LV_PALETTE_GREY);
-            break;
-    }
-    lv_obj_set_style_text_color(lbl_teams, color, 0);
 }
