@@ -19,6 +19,9 @@ void ui_update_battery(int pct, bool charging);
 void ui_update_steps(uint32_t steps, uint32_t goal);
 void ui_update_ble(bool connected);
 void ui_show_notification(const char *sender, const char *title, const char *body);
+void ui_refresh_notifications(void);
+void ui_refresh_activity(void);
+void ui_refresh_settings(void);
 void ui_navigate_to(lv_obj_t *target);
 
 #ifdef __cplusplus

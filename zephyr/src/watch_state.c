@@ -7,12 +7,25 @@ static K_MUTEX_DEFINE(ws_lock);
 static watch_state_t ws = {
     .batt_pct = 0,
     .batt_mv = 0,
+    .step_goal = 10000,
+    .sleep_timeout_sec = 30,
+    .brightness_pct = 100,
+    .time_format_12h = true,
+    .wrist_wake_en = true,
+    .current_hour = 0,
 };
+
+static uint32_t prev_total_steps = 0;
+static int prev_day_of_year = -1;
 
 static atomic_t wake_request = ATOMIC_INIT(0);
 static int64_t last_activity_ms;
 
 K_MSGQ_DEFINE(notif_q, sizeof(gb_notification_t), 2, 4);
+
+/* Notification persistent storage for horizontal paging */
+static gb_notification_t notif_items[MAX_STORED_NOTIFS];
+static uint8_t notif_count = 0;
 
 void ws_get(watch_state_t *out) {
     k_mutex_lock(&ws_lock, K_FOREVER);
@@ -24,6 +37,14 @@ void ws_set_time(const struct tm *t) {
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.time = *t;
     ws.time_valid = true;
+    ws.current_hour = t->tm_hour;
+
+    /* Detect new day and reset hourly history if day changed */
+    if (prev_day_of_year != -1 && prev_day_of_year != t->tm_yday) {
+        memset(ws.hourly_steps, 0, sizeof(ws.hourly_steps));
+    }
+    prev_day_of_year = t->tm_yday;
+
     k_mutex_unlock(&ws_lock);
 }
 
@@ -48,6 +69,101 @@ void ws_set_ble(bool connected) {
     k_mutex_unlock(&ws_lock);
 }
 
+/* Goal & Hourly Step Tracking */
+uint32_t ws_get_step_goal(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint32_t goal = ws.step_goal;
+    k_mutex_unlock(&ws_lock);
+    return goal;
+}
+
+void ws_set_step_goal(uint32_t goal) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.step_goal = goal;
+    k_mutex_unlock(&ws_lock);
+}
+
+void ws_record_step_increment(uint8_t current_hour, uint32_t total_steps) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    if (total_steps > prev_total_steps) {
+        uint32_t delta = total_steps - prev_total_steps;
+        if (current_hour < 24) {
+            uint32_t current_val = ws.hourly_steps[current_hour];
+            if (current_val + delta > 65535) {
+                ws.hourly_steps[current_hour] = 65535;
+            } else {
+                ws.hourly_steps[current_hour] += (uint16_t)delta;
+            }
+        }
+        prev_total_steps = total_steps;
+        ws.steps = total_steps;
+    } else if (prev_total_steps == 0) {
+        prev_total_steps = total_steps;
+        ws.steps = total_steps;
+    }
+    k_mutex_unlock(&ws_lock);
+}
+
+void ws_get_hourly_steps(uint16_t out[24]) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    memcpy(out, ws.hourly_steps, sizeof(ws.hourly_steps));
+    k_mutex_unlock(&ws_lock);
+}
+
+/* Settings Controls */
+uint32_t ws_get_sleep_timeout_sec(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint32_t sec = ws.sleep_timeout_sec;
+    k_mutex_unlock(&ws_lock);
+    return sec;
+}
+
+void ws_set_sleep_timeout_sec(uint32_t sec) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.sleep_timeout_sec = sec;
+    k_mutex_unlock(&ws_lock);
+}
+
+uint8_t ws_get_brightness_pct(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t b = ws.brightness_pct;
+    k_mutex_unlock(&ws_lock);
+    return b;
+}
+
+void ws_set_brightness_pct(uint8_t pct) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.brightness_pct = pct;
+    k_mutex_unlock(&ws_lock);
+}
+
+bool ws_get_time_format_12h(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool f = ws.time_format_12h;
+    k_mutex_unlock(&ws_lock);
+    return f;
+}
+
+void ws_set_time_format_12h(bool is_12h) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.time_format_12h = is_12h;
+    k_mutex_unlock(&ws_lock);
+}
+
+bool ws_get_wrist_wake_en(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool w = ws.wrist_wake_en;
+    k_mutex_unlock(&ws_lock);
+    return w;
+}
+
+void ws_set_wrist_wake_en(bool en) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.wrist_wake_en = en;
+    k_mutex_unlock(&ws_lock);
+}
+
+/* User activity (touch, wrist raise, notification) */
 void ws_activity(void) {
     last_activity_ms = k_uptime_get();
     atomic_set(&wake_request, 1);
@@ -61,16 +177,68 @@ bool ws_take_wake_request(void) {
     return atomic_cas(&wake_request, 1, 0);
 }
 
+/* Multi-Notification Management */
 void ws_post_notification(const gb_notification_t *n) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+
+    if (notif_count < MAX_STORED_NOTIFS) {
+        notif_items[notif_count] = *n;
+        notif_count++;
+    } else {
+        /* Shift older notifications left */
+        for (int i = 0; i < MAX_STORED_NOTIFS - 1; i++) {
+            notif_items[i] = notif_items[i + 1];
+        }
+        notif_items[MAX_STORED_NOTIFS - 1] = *n;
+    }
+
+    k_mutex_unlock(&ws_lock);
+
+    /* Post to queue for waking UI if sleeping */
     if (k_msgq_put(&notif_q, n, K_NO_WAIT) != 0) {
-        /* Queue full: drop the oldest so the newest is shown */
         gb_notification_t discard;
         k_msgq_get(&notif_q, &discard, K_NO_WAIT);
         k_msgq_put(&notif_q, n, K_NO_WAIT);
     }
+
     ws_activity();
 }
 
 bool ws_get_notification(gb_notification_t *out) {
     return k_msgq_get(&notif_q, out, K_NO_WAIT) == 0;
+}
+
+uint8_t ws_notif_count(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t c = notif_count;
+    k_mutex_unlock(&ws_lock);
+    return c;
+}
+
+bool ws_notif_get_at(uint8_t idx, gb_notification_t *out) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    if (idx >= notif_count) {
+        k_mutex_unlock(&ws_lock);
+        return false;
+    }
+    *out = notif_items[idx];
+    k_mutex_unlock(&ws_lock);
+    return true;
+}
+
+void ws_notif_dismiss_at(uint8_t idx) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    if (idx < notif_count) {
+        for (int i = idx; i < notif_count - 1; i++) {
+            notif_items[i] = notif_items[i + 1];
+        }
+        notif_count--;
+    }
+    k_mutex_unlock(&ws_lock);
+}
+
+void ws_notif_clear_all(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    notif_count = 0;
+    k_mutex_unlock(&ws_lock);
 }

@@ -113,20 +113,24 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             }
         }
 
-        /* Check Sleep Inactivity (30 seconds) */
-        int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
-        if (idle_time > 30000 && !is_sleeping) {
-            printk("[Power] 30s inactivity: Dimming display to sleep\n");
-            if (bl.port && device_is_ready(bl.port)) {
-                gpio_pin_set_dt(&bl, 0);
+        /* Check Sleep Inactivity (configurable timeout) */
+        uint32_t timeout_sec = ws_get_sleep_timeout_sec();
+        if (timeout_sec > 0) {
+            int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
+            if (idle_time > ((int64_t)timeout_sec * 1000) && !is_sleeping) {
+                printk("[Power] %us inactivity: Dimming display to sleep\n", timeout_sec);
+                if (bl.port && device_is_ready(bl.port)) {
+                    gpio_pin_set_dt(&bl, 0);
+                }
+                is_sleeping = true;
             }
-            is_sleeping = true;
         }
 
         /* Check Incoming Notifications */
         gb_notification_t n;
         if (ws_get_notification(&n)) {
             ui_show_notification(n.sender, n.title, n.body);
+            ui_refresh_notifications();
         }
 
         /* Update UI from shared state */
@@ -137,6 +141,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         static int last_batt = -1;
         static bool last_charging = false;
         static uint32_t last_steps = 0xFFFFFFFF;
+        static uint32_t last_goal = 0;
         static bool last_ble = false;
 
         if (s.time_valid && s.time.tm_sec != last_sec) {
@@ -153,9 +158,10 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 last_charging = s.charging;
                 ui_update_battery(s.batt_pct, s.charging);
             }
-            if (s.steps != last_steps) {
+            if (s.steps != last_steps || s.step_goal != last_goal) {
                 last_steps = s.steps;
-                ui_update_steps(s.steps, 10000);
+                last_goal = s.step_goal;
+                ui_update_steps(s.steps, s.step_goal);
             }
             if (s.ble_connected != last_ble) {
                 last_ble = s.ble_connected;
@@ -210,7 +216,7 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
         loop_count++;
 
         /* 1. Fast path: IMU accelerometer for Wrist-Raise Wake (every 100ms) */
-        if (imu_is_ok()) {
+        if (imu_is_ok() && ws_get_wrist_wake_en()) {
             int16_t ax = 0, ay = 0, az = 0;
             if (imu_read_accel_mg(&ax, &ay, &az) == 0) {
                 int32_t mag_sq = (int32_t)ax * ax + (int32_t)ay * ay + (int32_t)az * az;
@@ -225,8 +231,10 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
         if (loop_count % 10 == 0) {
             /* RTC Time */
             struct tm timeinfo;
+            uint8_t cur_hour = 0;
             if (rtc_sync_get_time(&timeinfo) == 0) {
                 ws_set_time(&timeinfo);
+                cur_hour = timeinfo.tm_hour;
             }
 
             /* Battery */
@@ -241,6 +249,7 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             if (imu_is_ok()) {
                 uint16_t steps = 0;
                 if (imu_read_steps(&steps) == 0) {
+                    ws_record_step_increment(cur_hour, (uint32_t)steps);
                     ws_set_steps((uint32_t)steps, true);
                 }
             }
