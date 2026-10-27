@@ -2,6 +2,8 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/display.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/version.h>
 #include <lvgl.h>
 
 #include "ui/ui.h"
@@ -29,7 +31,7 @@ static uint32_t current_step_count = 0;
 
 /* Notification callback from Gadgetbridge */
 static void on_notification_received(const gb_notification_t *notif) {
-    LOG_INF("Notification from: %s: %s", notif->sender, notif->body);
+    printk("[GB] Notification from: %s: %s\n", notif->sender, notif->body);
     ui_show_notification(notif->sender, notif->title, notif->body);
 }
 
@@ -44,7 +46,7 @@ static void on_ble_rx(const uint8_t *data, size_t len) {
 void ui_thread_entry(void *p1, void *p2, void *p3) {
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
     if (!device_is_ready(display_dev)) {
-        LOG_ERR("Display device not ready!");
+        printk("[Error] Display device not ready!\n");
     } else {
         display_blanking_off(display_dev);
     }
@@ -108,10 +110,12 @@ K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, 
                 SENSOR_PRIORITY, 0, 0);
 
 int main(void) {
-    LOG_INF("--- XiaoWatch Zephyr RTOS Starting ---");
-    LOG_INF("Board: Seeed XIAO nRF52840 (Sense)");
-    LOG_INF("Target Display: GC9A01A 240x240 Circular");
-    LOG_INF("Kernel version: %s", KERNEL_VERSION_STRING);
+    printk("\n=========================================\n");
+    printk(" --- XiaoWatch Zephyr RTOS Starting ---  \n");
+    printk(" Board: Seeed XIAO nRF52840 (xiao_ble)   \n");
+    printk(" Target Display: GC9A01A 240x240 Circular\n");
+    printk(" Kernel version: %s\n", KERNEL_VERSION_STRING);
+    printk("=========================================\n\n");
 
     /* Threads are automatically started by K_THREAD_DEFINE */
     return 0;

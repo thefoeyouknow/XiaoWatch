@@ -20,23 +20,34 @@ BUILD_DIR = os.path.join(ZEPHYR_APP_DIR, "build")
 UF2CONV = os.path.join(SCRIPT_DIR, "uf2conv.py")
 UPLOAD_XIAO = os.path.join(SCRIPT_DIR, "upload_xiao.py")
 
-BOARD_TARGET = sys.argv[1] if len(sys.argv) > 1 else "seeed_xiao_ble"
+BOARD_TARGET = sys.argv[1] if len(sys.argv) > 1 else "xiao_ble"
+
+# Automatically configure Zephyr environment variables
+ZEPHYR_BASE = r"C:\Users\MikeS\zephyrproject\zephyr"
+TOOLCHAIN_PATH = r"C:\Users\MikeS\.platformio\packages\toolchain-gccarmnoneeabi"
+
+os.environ["ZEPHYR_BASE"] = ZEPHYR_BASE
+os.environ["ZEPHYR_TOOLCHAIN_VARIANT"] = "gnuarmemb"
+os.environ["GNUARMEMB_TOOLCHAIN_PATH"] = TOOLCHAIN_PATH
+os.environ["PYTHONUTF8"] = "1"
 
 def main():
     print(f"==================================================")
     print(f" XiaoWatch Zephyr OS Build & Flash Pipeline")
     print(f" Target Board: {BOARD_TARGET}")
     print(f" App Path:     {ZEPHYR_APP_DIR}")
+    print(f" Zephyr Base:  {ZEPHYR_BASE}")
+    print(f" Toolchain:    GNU Arm Embedded (PlatformIO)")
     print(f"==================================================")
 
     # 1. Run west build
-    cmd = ["west", "build", "-b", BOARD_TARGET, ZEPHYR_APP_DIR, "-d", BUILD_DIR]
+    west_cmd = r"C:\Users\MikeS\AppData\Local\Programs\Python\Python313\Scripts\west.exe"
+    cmd = [west_cmd, "build", "-b", BOARD_TARGET, ZEPHYR_APP_DIR, "-d", BUILD_DIR]
     print(f"\n[1/3] Building with west: {' '.join(cmd)}")
     try:
         res = subprocess.run(cmd, check=True)
     except FileNotFoundError:
-        print("[Error] 'west' command not found in PATH.")
-        print("Please ensure your Zephyr environment is activated.")
+        print("[Error] 'west' command not found.")
         return 1
     except subprocess.CalledProcessError as e:
         print(f"[Error] Build failed with exit code {e.returncode}")
