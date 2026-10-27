@@ -17,16 +17,19 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/gpio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include "ui.h"
+#include "watch_state.h"
 
 LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 
-/* Hardware CST816S INT pin (D7 / P1.12) for hardware touch release verification */
-static const struct gpio_dt_spec touch_int = GPIO_DT_SPEC_GET_OR(DT_ALIAS(touch0), irq_gpios, {0});
+/* Direct Hardware CST816S specs from Devicetree */
+static const struct i2c_dt_spec touch_i2c = I2C_DT_SPEC_GET(DT_NODELABEL(cst816s));
+static const struct gpio_dt_spec touch_int = GPIO_DT_SPEC_GET(DT_NODELABEL(cst816s), irq_gpios);
 
 #ifndef PI
 #define PI 3.14159265358979323846f
@@ -39,6 +42,7 @@ static lv_obj_t *tile_top;     /* (1,0): Notification Drawer */
 static lv_obj_t *tile_bottom;  /* (1,2): Activity & Health */
 static lv_obj_t *tile_left;    /* (0,1): Settings & System Info */
 static lv_obj_t *tile_right;   /* (2,1): Quick Controls */
+static lv_obj_t *g_current_tile = NULL;
 
 /* Satellite Tile Widgets */
 static lv_obj_t *g_notif_sender_lbl = NULL;
@@ -52,9 +56,6 @@ static lv_obj_t *g_settings_bat_lbl = NULL;
 static int16_t gesture_start_x = -1;
 static int16_t gesture_start_y = -1;
 static bool gesture_active = false;
-static bool gesture_triggered = false;
-static lv_indev_t *g_pointer_indev = NULL;
-static void (*orig_pointer_read_cb)(struct _lv_indev_drv_t *drv, lv_indev_data_t *data) = NULL;
 
 /* Analog Face Elements */
 static lv_obj_t *g_line_hour;
@@ -264,98 +265,123 @@ static void build_pilot_face(lv_obj_t *parent) {
 }
 
 /* Callback to return to center Pilot Watch Face from any satellite drawer */
-static void return_to_clock_cb(lv_event_t *e) {
-    ARG_UNUSED(e);
-    if (tv && tile_center) {
-        lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
-    }
+void ui_navigate_to(lv_obj_t *target) {
+    if (!tv || !target) return;
+    g_current_tile = target;
+    lv_obj_set_tile(tv, target, LV_ANIM_ON);
 }
 
-/* --- Debounced Gesture Detection Hook (Replicating proven XiaoWatch logic) --- */
-static void gesture_indev_read_cb(struct _lv_indev_drv_t *drv, lv_indev_data_t *data) {
-    if (orig_pointer_read_cb) {
-        orig_pointer_read_cb(drv, data);
+static void return_to_clock_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    ui_navigate_to(tile_center);
+}
+
+/* Direct hardware read from CST816S matching Seeed Xiao Round Display specs:
+ * INT pin (D7 / P1.12) is held LOW while finger is touching the screen.
+ * Registers 0x02-0x06 return:
+ *   data[0]: finger_num (>0 if touching)
+ *   data[1..2]: X position (12-bit)
+ *   data[3..4]: Y position (12-bit)
+ */
+static bool touch_hw_read(int16_t *x, int16_t *y) {
+    if (!device_is_ready(touch_int.port) || !device_is_ready(touch_i2c.bus)) {
+        return false;
     }
 
-    if (!g_pointer_indev) {
-        g_pointer_indev = lv_indev_get_act();
+    /* Check physical pin D7 (P1.12).
+     * Physical LOW (0) means touch is detected.
+     * Physical HIGH (1) means no touch / released.
+     */
+    if (gpio_pin_get_raw(touch_int.port, touch_int.pin) != 0) {
+        return false;
     }
 
-    /* Hardware release verification: If INT pin is HIGH (inactive), the finger is physically lifted */
-    if (touch_int.port && device_is_ready(touch_int.port)) {
-        if (gpio_pin_get_dt(&touch_int) == 0) {
-            /* Active LOW: 0 means physical touch is released */
-            data->state = LV_INDEV_STATE_RELEASED;
-        }
+    uint8_t reg = 0x02;
+    uint8_t data[6];
+    int ret = i2c_write_read_dt(&touch_i2c, &reg, 1, data, sizeof(data));
+    if (ret != 0) {
+        return false;
     }
 
-    /* Ignore dummy (0, 0) idle coordinates from CST816S to prevent false jumps */
-    if (data->point.x == 0 && data->point.y == 0) {
-        data->state = LV_INDEV_STATE_RELEASED;
+    /* data[0] is finger_num */
+    if ((data[0] & 0x0F) > 0) {
+        if (x) *x = ((data[1] & 0x0F) << 8) | data[2];
+        if (y) *y = ((data[3] & 0x0F) << 8) | data[4];
+        return true;
     }
 
-    if (data->state == LV_INDEV_STATE_PRESSED) {
-        if (!gesture_active && !gesture_triggered) {
-            gesture_start_x = data->point.x;
-            gesture_start_y = data->point.y;
+    return false;
+}
+
+/* Dedicated LVGL pointer input driver reading hardware directly */
+static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
+    ARG_UNUSED(drv);
+    int16_t tx = 0, ty = 0;
+
+    if (touch_hw_read(&tx, &ty)) {
+        ws_activity();
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->point.x = tx;
+        data->point.y = ty;
+
+        /* Gesture detection for smooth drawer navigation */
+        if (!gesture_active) {
+            gesture_start_x = tx;
+            gesture_start_y = ty;
             gesture_active = true;
-        } else if (gesture_active && !gesture_triggered) {
-            int16_t delta_x = data->point.x - gesture_start_x;
-            int16_t delta_y = data->point.y - gesture_start_y;
+        } else {
+            int16_t delta_x = tx - gesture_start_x;
+            int16_t delta_y = ty - gesture_start_y;
             const int16_t GESTURE_THRESHOLD = 35;
 
             if (abs(delta_x) > GESTURE_THRESHOLD || abs(delta_y) > GESTURE_THRESHOLD) {
-                gesture_triggered = true;
-                gesture_active = false;
-
-                if (notif_modal == NULL && tv != NULL) {
-                    lv_obj_t *cur = lv_tileview_get_tile_act(tv);
+                if (notif_modal == NULL) {
                     if (abs(delta_x) > abs(delta_y)) {
                         /* Horizontal gesture */
                         if (delta_x > 0) {
                             /* Swipe right */
-                            if (cur == tile_center && tile_left) {
-                                lv_obj_set_tile(tv, tile_left, LV_ANIM_ON);
-                            } else if (cur == tile_right && tile_center) {
-                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            if (g_current_tile == tile_center && tile_left) {
+                                ui_navigate_to(tile_left);
+                            } else if (g_current_tile == tile_right && tile_center) {
+                                ui_navigate_to(tile_center);
                             }
                         } else {
                             /* Swipe left */
-                            if (cur == tile_center && tile_right) {
-                                lv_obj_set_tile(tv, tile_right, LV_ANIM_ON);
-                            } else if (cur == tile_left && tile_center) {
-                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            if (g_current_tile == tile_center && tile_right) {
+                                ui_navigate_to(tile_right);
+                            } else if (g_current_tile == tile_left && tile_center) {
+                                ui_navigate_to(tile_center);
                             }
                         }
                     } else {
                         /* Vertical gesture */
                         if (delta_y > 0) {
                             /* Swipe down */
-                            if (cur == tile_center && tile_top) {
-                                lv_obj_set_tile(tv, tile_top, LV_ANIM_ON);
-                            } else if (cur == tile_bottom && tile_center) {
-                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            if (g_current_tile == tile_center && tile_top) {
+                                ui_navigate_to(tile_top);
+                            } else if (g_current_tile == tile_bottom && tile_center) {
+                                ui_navigate_to(tile_center);
                             }
                         } else {
                             /* Swipe up */
-                            if (cur == tile_center && tile_bottom) {
-                                lv_obj_set_tile(tv, tile_bottom, LV_ANIM_ON);
-                            } else if (cur == tile_top && tile_center) {
-                                lv_obj_set_tile(tv, tile_center, LV_ANIM_ON);
+                            if (g_current_tile == tile_center && tile_bottom) {
+                                ui_navigate_to(tile_bottom);
+                            } else if (g_current_tile == tile_top && tile_center) {
+                                ui_navigate_to(tile_center);
                             }
                         }
                     }
                 }
 
-                if (g_pointer_indev) {
-                    lv_indev_wait_release(g_pointer_indev);
-                }
+                gesture_active = false;
+                gesture_start_x = -1;
+                gesture_start_y = -1;
             }
         }
     } else {
-        /* Touch released - reset gesture tracking */
+        /* Touch physically released */
+        data->state = LV_INDEV_STATE_RELEASED;
         gesture_active = false;
-        gesture_triggered = false;
         gesture_start_x = -1;
         gesture_start_y = -1;
     }
@@ -395,19 +421,23 @@ static void build_notif_tile(lv_obj_t *parent) {
     lv_label_set_text(g_notif_body_lbl, "Notifications from Gadgetbridge will appear here.");
     lv_obj_align(g_notif_body_lbl, LV_ALIGN_TOP_LEFT, 0, 24);
 
+    /* Tap card to return to clock */
+    lv_obj_add_event_cb(card, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
+
     /* Clickable return button / banner */
     lv_obj_t *back_btn = lv_btn_create(parent);
-    lv_obj_set_size(back_btn, 180, 26);
-    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x222233), 0);
-    lv_obj_set_style_border_width(back_btn, 0, 0);
-    lv_obj_set_style_radius(back_btn, 13, 0);
+    lv_obj_set_size(back_btn, 140, 32);
+    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x1F2438), 0);
+    lv_obj_set_style_border_color(back_btn, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_width(back_btn, 1, 0);
+    lv_obj_set_style_radius(back_btn, 16, 0);
     lv_obj_add_event_cb(back_btn, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back_lbl = lv_label_create(back_btn);
     lv_obj_set_style_text_font(back_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(back_lbl, lv_color_hex(0x00E5FF), 0);
-    lv_label_set_text(back_lbl, "^ Tap or Swipe for Clock ^");
+    lv_label_set_text(back_lbl, "^ Return to Clock ^");
     lv_obj_center(back_lbl);
 }
 
@@ -444,17 +474,18 @@ static void build_activity_tile(lv_obj_t *parent) {
 
     /* Clickable return button / banner */
     lv_obj_t *back_btn = lv_btn_create(parent);
-    lv_obj_set_size(back_btn, 180, 26);
-    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x222233), 0);
-    lv_obj_set_style_border_width(back_btn, 0, 0);
-    lv_obj_set_style_radius(back_btn, 13, 0);
+    lv_obj_set_size(back_btn, 140, 32);
+    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x1F2438), 0);
+    lv_obj_set_style_border_color(back_btn, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_width(back_btn, 1, 0);
+    lv_obj_set_style_radius(back_btn, 16, 0);
     lv_obj_add_event_cb(back_btn, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back_lbl = lv_label_create(back_btn);
     lv_obj_set_style_text_font(back_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(back_lbl, lv_color_hex(0x00E5FF), 0);
-    lv_label_set_text(back_lbl, "v Tap or Swipe for Clock v");
+    lv_label_set_text(back_lbl, "v Return to Clock v");
     lv_obj_center(back_lbl);
 }
 
@@ -477,6 +508,8 @@ static void build_settings_tile(lv_obj_t *parent) {
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_radius(card, 8, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(card, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(card, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *info = lv_label_create(card);
     lv_obj_set_style_text_font(info, &lv_font_montserrat_12, 0);
@@ -491,17 +524,18 @@ static void build_settings_tile(lv_obj_t *parent) {
 
     /* Clickable return button / banner */
     lv_obj_t *back_btn = lv_btn_create(parent);
-    lv_obj_set_size(back_btn, 180, 26);
-    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x222233), 0);
-    lv_obj_set_style_border_width(back_btn, 0, 0);
-    lv_obj_set_style_radius(back_btn, 13, 0);
+    lv_obj_set_size(back_btn, 140, 32);
+    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x1F2438), 0);
+    lv_obj_set_style_border_color(back_btn, lv_color_hex(0x00FF88), 0);
+    lv_obj_set_style_border_width(back_btn, 1, 0);
+    lv_obj_set_style_radius(back_btn, 16, 0);
     lv_obj_add_event_cb(back_btn, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back_lbl = lv_label_create(back_btn);
     lv_obj_set_style_text_font(back_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(back_lbl, lv_color_hex(0x00FF88), 0);
-    lv_label_set_text(back_lbl, "> Tap or Swipe for Clock >");
+    lv_label_set_text(back_lbl, "> Return to Clock >");
     lv_obj_center(back_lbl);
 }
 
@@ -524,6 +558,8 @@ static void build_controls_tile(lv_obj_t *parent) {
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_radius(card, 8, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(card, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(card, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     g_settings_ble_lbl = lv_label_create(card);
     lv_obj_set_style_text_font(g_settings_ble_lbl, &lv_font_montserrat_12, 0);
@@ -542,23 +578,24 @@ static void build_controls_tile(lv_obj_t *parent) {
     lv_obj_set_style_text_color(info2, lv_color_hex(0xAAAAAA), 0);
     lv_label_set_text(info2,
         "RTC: PCF8563 (Active)\n"
-        "Touch: CST816S (Active)\n"
+        "Touch: CST816S (Hardware)\n"
         "Sleep Inactivity: 30s");
     lv_obj_align(info2, LV_ALIGN_TOP_LEFT, 0, 44);
 
     /* Clickable return button / banner */
     lv_obj_t *back_btn = lv_btn_create(parent);
-    lv_obj_set_size(back_btn, 180, 26);
-    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -8);
-    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x222233), 0);
-    lv_obj_set_style_border_width(back_btn, 0, 0);
-    lv_obj_set_style_radius(back_btn, 13, 0);
+    lv_obj_set_size(back_btn, 140, 32);
+    lv_obj_align(back_btn, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x1F2438), 0);
+    lv_obj_set_style_border_color(back_btn, lv_color_hex(0xFFB300), 0);
+    lv_obj_set_style_border_width(back_btn, 1, 0);
+    lv_obj_set_style_radius(back_btn, 16, 0);
     lv_obj_add_event_cb(back_btn, return_to_clock_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back_lbl = lv_label_create(back_btn);
     lv_obj_set_style_text_font(back_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(back_lbl, lv_color_hex(0xFFB300), 0);
-    lv_label_set_text(back_lbl, "< Tap or Swipe for Clock <");
+    lv_label_set_text(back_lbl, "< Return to Clock <");
     lv_obj_center(back_lbl);
 }
 
@@ -571,51 +608,53 @@ void ui_init(void) {
     lv_obj_clear_flag(lv_scr_act(), LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(lv_scr_act(), LV_SCROLLBAR_MODE_OFF);
 
-    /* Hardware touch interrupt pin init for release verification */
+    /* Hardware touch interrupt pin init (P1.12 / D7 input with pull-up) */
     if (touch_int.port && device_is_ready(touch_int.port)) {
-        gpio_pin_configure_dt(&touch_int, GPIO_INPUT);
+        gpio_pin_configure(touch_int.port, touch_int.pin, GPIO_INPUT | GPIO_PULL_UP);
     }
+
+    /* Style to permanently hide scrollbars across all states */
+    static lv_style_t style_no_sb;
+    lv_style_init(&style_no_sb);
+    lv_style_set_bg_opa(&style_no_sb, LV_OPA_0);
+    lv_style_set_width(&style_no_sb, 0);
+    lv_style_set_height(&style_no_sb, 0);
+    lv_style_set_pad_all(&style_no_sb, 0);
 
     /* Create 5-direction Cross Tileview with NO scrollbars */
     tv = lv_tileview_create(lv_scr_act());
     lv_obj_set_style_bg_color(tv, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(tv, LV_OPA_COVER, 0);
 
-    /* Completely lock drag-scrolling on tv so touches NEVER move the canvas */
-    lv_obj_clear_flag(tv, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(tv, LV_DIR_NONE);
-
-    /* Completely eliminate scroll bars across all states */
+    /* Hide scroll bars completely across default and scrolled states */
     lv_obj_set_scrollbar_mode(tv, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_style_bg_opa(tv, LV_OPA_0, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(tv, LV_OPA_0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(tv, LV_OPA_0, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
-    lv_obj_set_style_width(tv, 0, LV_PART_SCROLLBAR);
-    lv_obj_set_style_width(tv, 0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
-    lv_obj_set_style_width(tv, 0, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
-    lv_obj_set_style_height(tv, 0, LV_PART_SCROLLBAR);
-    lv_obj_set_style_height(tv, 0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
-    lv_obj_set_style_height(tv, 0, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
+    lv_obj_add_style(tv, &style_no_sb, LV_PART_SCROLLBAR);
+    lv_obj_add_style(tv, &style_no_sb, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
 
     /* Snap to center */
     lv_obj_set_scroll_snap_x(tv, LV_SCROLL_SNAP_CENTER);
     lv_obj_set_scroll_snap_y(tv, LV_SCROLL_SNAP_CENTER);
+    lv_obj_set_scroll_dir(tv, LV_DIR_NONE);
 
-    /* Cross Tile Grid: All tiles created with LV_DIR_NONE to lock free-scrolling */
-    tile_top    = lv_tileview_add_tile(tv, 1, 0, LV_DIR_NONE); /* (1,0): Notifications */
-    tile_center = lv_tileview_add_tile(tv, 1, 1, LV_DIR_NONE); /* (1,1): Pilot Clock */
-    tile_bottom = lv_tileview_add_tile(tv, 1, 2, LV_DIR_NONE); /* (1,2): Activity & Health */
-    tile_left   = lv_tileview_add_tile(tv, 0, 1, LV_DIR_NONE); /* (0,1): Settings & About */
-    tile_right  = lv_tileview_add_tile(tv, 2, 1, LV_DIR_NONE); /* (2,1): Quick Controls */
+    /* Cross Tile Grid matching Arduino XiaoWatch baseline:
+     * Center: Pilot Clock Face (1,1)
+     * Top:    Notifications Drawer (1,0)
+     * Bottom: Activity & Health (1,2)
+     * Left:   Settings & About (0,1)
+     * Right:  Quick Controls (2,1)
+     */
+    tile_left   = lv_tileview_add_tile(tv, 0, 1, LV_DIR_RIGHT);
+    tile_top    = lv_tileview_add_tile(tv, 1, 0, LV_DIR_BOTTOM);
+    tile_center = lv_tileview_add_tile(tv, 1, 1, LV_DIR_ALL);
+    tile_bottom = lv_tileview_add_tile(tv, 1, 2, LV_DIR_TOP);
+    tile_right  = lv_tileview_add_tile(tv, 2, 1, LV_DIR_LEFT);
 
-    /* Ensure every individual tile is non-scrollable and scrollbars off */
+    /* Ensure every individual tile has scrollbars off */
     lv_obj_t *tiles[] = {tile_top, tile_center, tile_bottom, tile_left, tile_right};
     for (int i = 0; i < 5; i++) {
-        lv_obj_clear_flag(tiles[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_style(tiles[i], &style_no_sb, LV_PART_SCROLLBAR);
+        lv_obj_add_style(tiles[i], &style_no_sb, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
         lv_obj_set_scrollbar_mode(tiles[i], LV_SCROLLBAR_MODE_OFF);
-        lv_obj_set_style_bg_opa(tiles[i], LV_OPA_0, LV_PART_SCROLLBAR);
-        lv_obj_set_style_bg_opa(tiles[i], LV_OPA_0, LV_PART_SCROLLBAR | LV_STATE_DEFAULT);
-        lv_obj_set_style_bg_opa(tiles[i], LV_OPA_0, LV_PART_SCROLLBAR | LV_STATE_SCROLLED);
     }
 
     /* Build tile content */
@@ -625,24 +664,18 @@ void ui_init(void) {
     build_settings_tile(tile_left);
     build_controls_tile(tile_right);
 
-    /* Start on center Watch Face */
+    /* Start at center watch face */
+    g_current_tile = tile_center;
     lv_obj_set_tile(tv, tile_center, LV_ANIM_OFF);
-    lv_obj_set_scroll_dir(tv, LV_DIR_NONE);
 
-    /* Hook the registered pointer indev driver for debounced gesture detection */
-    lv_indev_t *in = lv_indev_get_next(NULL);
-    while (in) {
-        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
-            g_pointer_indev = in;
-            orig_pointer_read_cb = in->driver->read_cb;
-            in->driver->read_cb = gesture_indev_read_cb;
-            LOG_INF("Hooked pointer indev (%p) with debounced gesture handler", in);
-            break;
-        }
-        in = lv_indev_get_next(in);
-    }
+    /* Register direct hardware LVGL pointer indev driver */
+    static lv_indev_drv_t indev_drv;
+    lv_indev_drv_init(&indev_drv);
+    indev_drv.type = LV_INDEV_TYPE_POINTER;
+    indev_drv.read_cb = my_touchpad_read;
+    lv_indev_drv_register(&indev_drv);
 
-    LOG_INF("Pilot Face UI & 5-Tile Navigation Initialized successfully");
+    LOG_INF("Pilot Face UI & Direct Touch InDev Initialized successfully");
 }
 
 

@@ -4,9 +4,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/usb/usb_device.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
-#include <zephyr/input/input.h>
 #include <zephyr/version.h>
 #include <lvgl.h>
 
@@ -51,13 +49,6 @@ static void backlight_init(void) {
         printk("[Backlight] Failed to configure pin (%d)\n", ret);
     }
 }
-
-/* Touch input wake callback */
-static void touch_input_cb(struct input_event *evt) {
-    ARG_UNUSED(evt);
-    ws_activity();
-}
-INPUT_CALLBACK_DEFINE(NULL, touch_input_cb);
 
 /* Thread Stacks & Priorities */
 #define UI_STACK_SIZE       4096

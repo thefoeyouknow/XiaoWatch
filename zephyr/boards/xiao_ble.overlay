@@ -62,11 +62,6 @@
             display-inversion;
         };
     };
-
-    lvgl_pointer {
-        compatible = "zephyr,lvgl-pointer-input";
-        input = <&cst816s>;
-    };
 };
 
 /* Disable hardware UART0 so P1.11 (D6 Backlight) and P1.12 (D7 Touch INT) are free GPIOs */
