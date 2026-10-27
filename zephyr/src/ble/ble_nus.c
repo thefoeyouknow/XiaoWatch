@@ -6,6 +6,8 @@
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/logging/log.h>
 #include "ble_nus.h"
+#include "gadgetbridge.h"
+#include "watch_state.h"
 
 LOG_MODULE_REGISTER(ble_nus, LOG_LEVEL_INF);
 
@@ -25,9 +27,18 @@ static struct bt_conn *current_conn = NULL;
 static ble_nus_received_cb_t on_rx_callback = NULL;
 static bool notify_enabled = false;
 
+static void hello_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(hello_work, hello_work_fn);
+static void adv_work_fn(struct k_work *work);
+static K_WORK_DEFINE(adv_work, adv_work_fn);
+
 static void nus_ccc_cfg_changed(const struct bt_gatt_attr *attr, uint16_t value) {
     notify_enabled = (value == BT_GATT_CCC_NOTIFY);
     LOG_INF("NUS notification %s", notify_enabled ? "enabled" : "disabled");
+    if (notify_enabled) {
+        /* Defer: don't send from inside the GATT callback */
+        k_work_reschedule(&hello_work, K_MSEC(500));
+    }
 }
 
 static ssize_t nus_rx_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
@@ -59,6 +70,7 @@ static void connected(struct bt_conn *conn, uint8_t err) {
         return;
     }
     current_conn = bt_conn_ref(conn);
+    ws_set_ble(true);
     LOG_INF("BLE connected");
 }
 
@@ -69,11 +81,18 @@ static void disconnected(struct bt_conn *conn, uint8_t reason) {
         current_conn = NULL;
     }
     notify_enabled = false;
+    ws_set_ble(false);
+}
+
+/* Called once the connection object is freed: safe point to re-advertise */
+static void recycled(void) {
+    k_work_submit(&adv_work);
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
     .connected = connected,
     .disconnected = disconnected,
+    .recycled = recycled,
 };
 
 static const struct bt_data ad[] = {
@@ -84,6 +103,23 @@ static const struct bt_data ad[] = {
 static const struct bt_data sd[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 };
+
+static void adv_work_fn(struct k_work *work) {
+    int err = bt_le_adv_start(BT_LE_ADV_CONN, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+    if (err && err != -EALREADY) {
+        LOG_ERR("Advertising restart failed (err %d)", err);
+    } else {
+        LOG_INF("Advertising as '%s'", CONFIG_BT_DEVICE_NAME);
+    }
+}
+
+static void hello_work_fn(struct k_work *work) {
+    watch_state_t s;
+    ws_get(&s);
+    gadgetbridge_tx_version();
+    k_msleep(50);
+    gadgetbridge_tx_status(s.batt_pct, s.charging);
+}
 
 int ble_nus_init(ble_nus_received_cb_t rx_callback) {
     on_rx_callback = rx_callback;
@@ -108,7 +144,17 @@ int ble_nus_send(const uint8_t *data, size_t len) {
     if (!current_conn || !notify_enabled) {
         return -ENOTCONN;
     }
-    return bt_gatt_notify(current_conn, &nus_svc.attrs[1], data, len);
+    /* Split into ATT-MTU sized chunks (MTU - 3 byte ATT header) */
+    uint16_t chunk = bt_gatt_get_mtu(current_conn) - 3;
+    if (chunk < 20) chunk = 20;
+    while (len > 0) {
+        uint16_t n = (len > chunk) ? chunk : (uint16_t)len;
+        int err = bt_gatt_notify(current_conn, &nus_svc.attrs[1], data, n);
+        if (err) return err;
+        data += n;
+        len -= n;
+    }
+    return 0;
 }
 
 bool ble_nus_is_connected(void) {

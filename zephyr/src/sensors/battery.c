@@ -1,5 +1,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/adc.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/logging/log.h>
 #include "battery.h"
 
@@ -8,7 +9,19 @@ LOG_MODULE_REGISTER(battery, LOG_LEVEL_INF);
 static const struct adc_dt_spec batt_channel = ADC_DT_SPEC_GET(DT_PATH(zephyr_user));
 static int16_t sample_buffer[1];
 
+/* XIAO nRF52840 BQ25101 CHG status: P0.17, open-drain, LOW while charging */
+#define CHG_PIN 17
+static const struct device *const gpio0_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
+
+bool battery_is_charging(void) {
+    if (!device_is_ready(gpio0_dev)) return false;
+    return gpio_pin_get_raw(gpio0_dev, CHG_PIN) == 0;
+}
+
 int battery_init(void) {
+    if (device_is_ready(gpio0_dev)) {
+        gpio_pin_configure(gpio0_dev, CHG_PIN, GPIO_INPUT | GPIO_PULL_UP);
+    }
     if (!adc_is_ready_dt(&batt_channel)) {
         LOG_ERR("ADC device not ready");
         return -ENODEV;

@@ -12,6 +12,7 @@ target_include_directories(app PRIVATE
 
 target_sources(app PRIVATE
     src/main.c
+    src/watch_state.c
     src/ui/ui.c
     src/ui/fontawesome.c
     src/ui/Teams.c
@@ -19,4 +20,5 @@ target_sources(app PRIVATE
     src/ble/gadgetbridge.c
     src/sensors/battery.c
     src/sensors/rtc_sync.c
+    src/sensors/imu.c
 )

@@ -21,8 +21,10 @@ extern const lv_font_t Teams;
 
 void ui_init(void);
 void ui_update_time(int hour, int min, int sec);
+void ui_update_date(int year, int mon, int day, int wday);
 void ui_update_battery(int pct, bool charging);
 void ui_update_steps(uint32_t steps, uint32_t goal);
+void ui_update_ble(bool connected);
 void ui_show_notification(const char *sender, const char *title, const char *body);
 void ui_set_teams_status(uint8_t status);
 

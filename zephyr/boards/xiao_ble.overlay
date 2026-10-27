@@ -8,6 +8,7 @@
  */
 
 #include <zephyr/dt-bindings/display/panel.h>
+#include <zephyr/dt-bindings/gpio/nordic-nrf-gpio.h>
 
 / {
     chosen {
@@ -25,6 +26,14 @@
         touch0 = &cst816s;
         rtc0 = &pcf8563;
         backlight = &disp_bl;
+    };
+
+    lsm6ds3tr-c-en {
+        compatible = "regulator-fixed-sync", "regulator-fixed";
+        enable-gpios = <&gpio1 8 (NRF_GPIO_DRIVE_S0H1 | GPIO_ACTIVE_HIGH)>;
+        regulator-name = "LSM6DS3TR_C_EN";
+        regulator-boot-on;
+        startup-delay-us = <3000>;
     };
 
     leds {
@@ -80,6 +89,23 @@
     pcf8563: pcf8563@51 {
         compatible = "nxp,pcf8563";
         reg = <0x51>;
+        status = "okay";
+    };
+};
+
+/* I2C0: Internal Sense IMU (P0.07 SDA, P0.27 SCL) */
+&i2c0 {
+    compatible = "nordic,nrf-twim";
+    status = "okay";
+    pinctrl-0 = <&i2c0_default>;
+    pinctrl-1 = <&i2c0_sleep>;
+    pinctrl-names = "default", "sleep";
+    clock-frequency = <I2C_BITRATE_FAST>;
+
+    lsm6ds3tr_c: lsm6ds3tr-c@6a {
+        compatible = "st,lsm6dsl";
+        reg = <0x6a>;
+        irq-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
         status = "okay";
     };
 };

@@ -6,14 +6,17 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/input/input.h>
 #include <zephyr/version.h>
 #include <lvgl.h>
 
+#include "watch_state.h"
 #include "ui/ui.h"
 #include "ble/ble_nus.h"
 #include "ble/gadgetbridge.h"
 #include "sensors/battery.h"
 #include "sensors/rtc_sync.h"
+#include "sensors/imu.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -42,14 +45,19 @@ static void backlight_init(void) {
         int ret = gpio_pin_configure_dt(&bl, GPIO_OUTPUT_ACTIVE);
         if (ret == 0) {
             gpio_pin_set_dt(&bl, 1);
-            printk("[Backlight] Display backlight initialized & turned ON (P1.11 / D6)\n");
+            printk("[Backlight] Display backlight ON (P1.11 / D6)\n");
             return;
         }
-        printk("[Backlight] Failed to configure backlight pin (%d)\n", ret);
-    } else {
-        printk("[Backlight] Backlight GPIO device not ready\n");
+        printk("[Backlight] Failed to configure pin (%d)\n", ret);
     }
 }
+
+/* Touch input wake callback */
+static void touch_input_cb(struct input_event *evt) {
+    ARG_UNUSED(evt);
+    ws_activity();
+}
+INPUT_CALLBACK_DEFINE(NULL, touch_input_cb);
 
 /* Thread Stacks & Priorities */
 #define UI_STACK_SIZE       4096
@@ -61,15 +69,10 @@ static void backlight_init(void) {
 #define SENSOR_STACK_SIZE   2048
 #define SENSOR_PRIORITY     7
 
-/* State */
-static uint16_t current_voltage_mv = 3800;
-static uint8_t current_soc_pct = 75;
-static uint32_t current_step_count = 0;
-
 /* Notification callback from Gadgetbridge */
 static void on_notification_received(const gb_notification_t *notif) {
-    printk("[GB] Notification from: %s: %s\n", notif->sender, notif->body);
-    ui_show_notification(notif->sender, notif->title, notif->body);
+    printk("[GB] Notification from %s: %s\n", notif->sender, notif->body);
+    ws_post_notification(notif);
 }
 
 /* BLE NUS RX Callback */
@@ -78,38 +81,79 @@ static void on_ble_rx(const uint8_t *data, size_t len) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* UI Thread: Drives LVGL rendering and touch event processing                 */
+/* UI Thread: Exclusively drives LVGL rendering and sleep/wake management     */
 /* -------------------------------------------------------------------------- */
 void ui_thread_entry(void *p1, void *p2, void *p3) {
     printk("[UI] UI thread started\n");
-
-    /* Ensure backlight is ON immediately */
     backlight_init();
 
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
     if (!device_is_ready(display_dev)) {
         printk("[UI] ERROR: Display device not ready!\n");
         if (led_red.port && device_is_ready(led_red.port)) {
-            gpio_pin_set_dt(&led_red, 1); /* Red ON: Display init failed */
+            gpio_pin_set_dt(&led_red, 1);
         }
     } else {
-        printk("[UI] Display device ready, turning blanking off...\n");
-        int ret = display_blanking_off(display_dev);
-        printk("[UI] display_blanking_off returned: %d\n", ret);
+        printk("[UI] Display ready, turning blanking off...\n");
+        display_blanking_off(display_dev);
         if (led_blue.port && device_is_ready(led_blue.port)) {
-            gpio_pin_set_dt(&led_blue, 1); /* Blue ON: Display initialized successfully */
+            gpio_pin_set_dt(&led_blue, 1);
         }
     }
 
     ui_init();
-
-    /* Force immediate display refresh */
     lv_refr_now(NULL);
 
-    printk("[UI] Entering LVGL main loop\n");
+    /* Record start activity */
+    ws_activity();
+
+    bool is_sleeping = false;
+    uint32_t last_sec = 99;
+
     while (1) {
+        /* Check Wake Request */
+        if (ws_take_wake_request()) {
+            if (is_sleeping) {
+                printk("[Power] Waking display from sleep\n");
+                if (bl.port && device_is_ready(bl.port)) {
+                    gpio_pin_set_dt(&bl, 1);
+                }
+                is_sleeping = false;
+            }
+        }
+
+        /* Check Sleep Inactivity (30 seconds) */
+        int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
+        if (idle_time > 30000 && !is_sleeping) {
+            printk("[Power] 30s inactivity: Dimming display to sleep\n");
+            if (bl.port && device_is_ready(bl.port)) {
+                gpio_pin_set_dt(&bl, 0);
+            }
+            is_sleeping = true;
+        }
+
+        /* Check Incoming Notifications */
+        gb_notification_t n;
+        if (ws_get_notification(&n)) {
+            ui_show_notification(n.sender, n.title, n.body);
+        }
+
+        /* Update UI from shared state */
+        watch_state_t s;
+        ws_get(&s);
+
+        if (s.time_valid && s.time.tm_sec != last_sec) {
+            last_sec = s.time.tm_sec;
+            ui_update_time(s.time.tm_hour, s.time.tm_min, s.time.tm_sec);
+            ui_update_date(s.time.tm_year + 1900, s.time.tm_mon + 1,
+                           s.time.tm_mday, s.time.tm_wday);
+            ui_update_battery(s.batt_pct, s.charging);
+            ui_update_steps(s.steps, 10000);
+            ui_update_ble(s.ble_connected);
+        }
+
         lv_timer_handler();
-        k_msleep(5);
+        k_msleep(is_sleeping ? 150 : 10);
     }
 }
 K_THREAD_DEFINE(ui_thread_id, UI_STACK_SIZE, ui_thread_entry, NULL, NULL, NULL,
@@ -124,9 +168,11 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
 
     while (1) {
         if (ble_nus_is_connected()) {
-            /* Sync battery and status every 30 seconds */
-            gadgetbridge_tx_status(current_soc_pct, false);
-            gadgetbridge_tx_activity(current_step_count);
+            watch_state_t s;
+            ws_get(&s);
+            gadgetbridge_tx_status(s.batt_pct, s.charging);
+            k_msleep(100);
+            gadgetbridge_tx_activity(s.steps);
         }
         k_sleep(K_SECONDS(30));
     }
@@ -135,34 +181,69 @@ K_THREAD_DEFINE(ble_thread_id, BLE_STACK_SIZE, ble_thread_entry, NULL, NULL, NUL
                 BLE_PRIORITY, 0, 0);
 
 /* -------------------------------------------------------------------------- */
-/* Sensor Thread: RTC time and battery monitoring                             */
+/* Sensor Thread: RTC time, battery monitoring, and IMU pedometer             */
 /* -------------------------------------------------------------------------- */
 void sensor_thread_entry(void *p1, void *p2, void *p3) {
     battery_init();
     rtc_sync_init();
+    int imu_ret = imu_init();
+    if (imu_ret == 0) {
+        printk("[Sensors] IMU initialized successfully\n");
+    } else {
+        printk("[Sensors] IMU init warning (code %d)\n", imu_ret);
+    }
+
+    uint32_t loop_count = 0;
 
     while (1) {
-        /* Read Battery */
-        uint16_t v_mv = 0;
-        uint8_t soc = 0;
-        if (battery_read(&v_mv, &soc) == 0) {
-            current_voltage_mv = v_mv;
-            current_soc_pct = soc;
-            ui_update_battery(soc, false);
+        loop_count++;
+
+        /* 1. Fast path: IMU accelerometer for Wrist-Raise Wake (every 100ms) */
+        if (imu_is_ok()) {
+            int16_t ax = 0, ay = 0, az = 0;
+            if (imu_read_accel_mg(&ax, &ay, &az) == 0) {
+                int32_t mag_sq = (int32_t)ax * ax + (int32_t)ay * ay + (int32_t)az * az;
+                /* 1.4g -> mag_sq > 1,960,000, 0.6g -> mag_sq < 360,000 */
+                if (mag_sq > 1960000 || mag_sq < 360000) {
+                    ws_activity();
+                }
+            }
         }
 
-        /* Read RTC Time */
-        struct tm timeinfo;
-        if (rtc_sync_get_time(&timeinfo) == 0) {
-            ui_update_time(timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+        /* 2. Slower path: RTC, Battery, and Steps (every 1 second) */
+        if (loop_count % 10 == 0) {
+            /* RTC Time */
+            struct tm timeinfo;
+            if (rtc_sync_get_time(&timeinfo) == 0) {
+                ws_set_time(&timeinfo);
+            }
+
+            /* Battery */
+            uint16_t v_mv = 0;
+            uint8_t soc = 0;
+            if (battery_read(&v_mv, &soc) == 0) {
+                bool charging = battery_is_charging();
+                ws_set_battery(v_mv, soc, charging);
+            }
+
+            /* IMU Steps */
+            if (imu_is_ok()) {
+                uint16_t steps = 0;
+                if (imu_read_steps(&steps) == 0) {
+                    ws_set_steps((uint32_t)steps, true);
+                }
+            }
         }
 
-        k_sleep(K_SECONDS(1));
+        k_msleep(100);
     }
 }
 K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, NULL, NULL,
                 SENSOR_PRIORITY, 0, 0);
 
+/* -------------------------------------------------------------------------- */
+/* Main: System startup, USB line control, and Heartbeat Loop                 */
+/* -------------------------------------------------------------------------- */
 int main(void) {
     leds_init();
 
@@ -184,6 +265,7 @@ int main(void) {
     printk(" Board: Seeed XIAO nRF52840 (xiao_ble)   \n");
     printk(" Target Display: GC9A01A 240x240 Circular\n");
     printk(" Kernel version: %s\n", KERNEL_VERSION_STRING);
+    printk(" Watch Face: Authentic Pilot Face        \n");
     printk("=========================================\n\n");
 
     uint32_t uptime_sec = 0;
@@ -193,9 +275,15 @@ int main(void) {
         if (led_green.port && device_is_ready(led_green.port)) {
             gpio_pin_toggle_dt(&led_green);
         }
-        printk("[Heartbeat %u] Up: %us | Bat: %d%% (%dmV) | BLE: %s\n",
-               uptime_sec, uptime_sec, current_soc_pct, current_voltage_mv,
-               ble_nus_is_connected() ? "Connected" : "Advertising");
+
+        watch_state_t s;
+        ws_get(&s);
+
+        printk("[Heartbeat %u] Up: %us | Bat: %d%% (%dmV, %s) | Steps: %u | IMU: %s | BLE: %s\n",
+               uptime_sec, uptime_sec, s.batt_pct, s.batt_mv,
+               s.charging ? "CHG" : "DISCHG", s.steps,
+               s.imu_ok ? "OK" : "NO_INIT",
+               s.ble_connected ? "Connected" : "Adv");
     }
 
     return 0;
