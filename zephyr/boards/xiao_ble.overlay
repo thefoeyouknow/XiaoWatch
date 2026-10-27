@@ -7,9 +7,17 @@
  *   - Battery Voltage Divider (ADC AIN0 on D0/P0.02)
  */
 
+#include <zephyr/dt-bindings/display/panel.h>
+
 / {
     chosen {
         zephyr,display = &gc9a01;
+        zephyr,console = &usb_cdc_acm_uart;
+        zephyr,shell-uart = &usb_cdc_acm_uart;
+    };
+
+    zephyr,user {
+        io-channels = <&adc 0>;
     };
 
     aliases {
@@ -41,7 +49,7 @@
             mipi-max-frequency = <8000000>;
             width = <240>;
             height = <240>;
-            pixel-format = <0>; /* RGB565 */
+            pixel-format = <PANEL_PIXEL_FORMAT_RGB_565>;
             display-inversion;
         };
     };

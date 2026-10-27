@@ -3,6 +3,7 @@
 #include <zephyr/drivers/display.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/usb/usb_device.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/version.h>
@@ -18,6 +19,23 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
 /* Backlight GPIO (D6 / P1.11 on Seeed Round Display) */
 static const struct gpio_dt_spec bl = GPIO_DT_SPEC_GET_OR(DT_ALIAS(backlight), gpios, {0});
+
+/* Hardware Onboard LEDs (Seeed XIAO nRF52840 Sense) */
+static const struct gpio_dt_spec led_red = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
+static const struct gpio_dt_spec led_green = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led1), gpios, {0});
+static const struct gpio_dt_spec led_blue = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led2), gpios, {0});
+
+static void leds_init(void) {
+    if (led_red.port && device_is_ready(led_red.port)) {
+        gpio_pin_configure_dt(&led_red, GPIO_OUTPUT_INACTIVE);
+    }
+    if (led_green.port && device_is_ready(led_green.port)) {
+        gpio_pin_configure_dt(&led_green, GPIO_OUTPUT_INACTIVE);
+    }
+    if (led_blue.port && device_is_ready(led_blue.port)) {
+        gpio_pin_configure_dt(&led_blue, GPIO_OUTPUT_INACTIVE);
+    }
+}
 
 static void backlight_init(void) {
     if (bl.port && device_is_ready(bl.port)) {
@@ -71,9 +89,16 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
     if (!device_is_ready(display_dev)) {
         printk("[UI] ERROR: Display device not ready!\n");
+        if (led_red.port && device_is_ready(led_red.port)) {
+            gpio_pin_set_dt(&led_red, 1); /* Red ON: Display init failed */
+        }
     } else {
         printk("[UI] Display device ready, turning blanking off...\n");
-        display_blanking_off(display_dev);
+        int ret = display_blanking_off(display_dev);
+        printk("[UI] display_blanking_off returned: %d\n", ret);
+        if (led_blue.port && device_is_ready(led_blue.port)) {
+            gpio_pin_set_dt(&led_blue, 1); /* Blue ON: Display initialized successfully */
+        }
     }
 
     ui_init();
@@ -139,8 +164,19 @@ K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, 
                 SENSOR_PRIORITY, 0, 0);
 
 int main(void) {
+    leds_init();
+
     if (IS_ENABLED(CONFIG_USB_DEVICE_STACK)) {
         usb_enable(NULL);
+        const struct device *const console_dev = DEVICE_DT_GET_OR_NULL(DT_CHOSEN(zephyr_console));
+        if (console_dev && device_is_ready(console_dev)) {
+            uint32_t dtr = 0;
+            for (int i = 0; i < 10; i++) {
+                uart_line_ctrl_get(console_dev, UART_LINE_CTRL_DTR, &dtr);
+                if (dtr) break;
+                k_msleep(100);
+            }
+        }
     }
 
     printk("\n=========================================\n");
@@ -150,6 +186,17 @@ int main(void) {
     printk(" Kernel version: %s\n", KERNEL_VERSION_STRING);
     printk("=========================================\n\n");
 
-    /* Threads are automatically started by K_THREAD_DEFINE */
+    uint32_t uptime_sec = 0;
+    while (1) {
+        k_sleep(K_SECONDS(1));
+        uptime_sec++;
+        if (led_green.port && device_is_ready(led_green.port)) {
+            gpio_pin_toggle_dt(&led_green);
+        }
+        printk("[Heartbeat %u] Up: %us | Bat: %d%% (%dmV) | BLE: %s\n",
+               uptime_sec, uptime_sec, current_soc_pct, current_voltage_mv,
+               ble_nus_is_connected() ? "Connected" : "Advertising");
+    }
+
     return 0;
 }

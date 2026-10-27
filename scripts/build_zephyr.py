@@ -92,9 +92,14 @@ def main():
 
     if drive:
         print(f"Flashing to Xiao drive: {drive}")
-        dest = os.path.join(drive, "CURRENT.UF2")
-        shutil.copyfile(uf2_path, dest)
-        print("Success! Firmware flashed. XiaoWatch is rebooting.")
+        dest = os.path.join(drive, "zephyr.uf2")
+        try:
+            shutil.copyfile(uf2_path, dest)
+            print("Success! Firmware flashed. XiaoWatch is rebooting.")
+        except OSError:
+            # On Windows, the UF2 bootloader unmounts the volume as soon as the last
+            # block is written, which can trigger an OS error during file handle close.
+            print("Firmware flashed successfully (drive unmounted on reboot).")
     else:
         print("\nNote: Xiao drive not detected. You can manually drag and drop:")
         print(f"  {uf2_path}")

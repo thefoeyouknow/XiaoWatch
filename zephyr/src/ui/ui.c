@@ -22,9 +22,14 @@ static lv_obj_t *notif_popup = NULL;
 void ui_init(void) {
     LOG_INF("Initializing XiaoWatch LVGL 240x240 UI...");
 
+    /* Set active screen background to rich dark navy */
+    lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x001B44), 0);
+    lv_obj_set_style_bg_opa(lv_scr_act(), LV_OPA_COVER, 0);
+
     /* Create 4-direction Tileview */
     tv = lv_tileview_create(lv_scr_act());
-    lv_obj_set_style_bg_color(tv, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(tv, lv_color_hex(0x001B44), 0);
+    lv_obj_set_style_bg_opa(tv, LV_OPA_COVER, 0);
 
     /* Center Tile: Clock */
     tile_clock = lv_tileview_add_tile(tv, 0, 0, LV_DIR_ALL);

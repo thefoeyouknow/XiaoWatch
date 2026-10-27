@@ -16,6 +16,20 @@ static const struct device *rtc_dev = NULL;
 int rtc_sync_init(void) {
     if (rtc_dev && device_is_ready(rtc_dev)) {
         LOG_INF("Hardware PCF8563 RTC ready");
+        struct rtc_time rtc_tm;
+        int ret = rtc_get_time(rtc_dev, &rtc_tm);
+        if (ret != 0) {
+            LOG_WRN("PCF8563 clock integrity lost (first boot), initializing default time...");
+            struct rtc_time default_tm = {
+                .tm_sec = 0,
+                .tm_min = 0,
+                .tm_hour = 12,
+                .tm_mday = 1,
+                .tm_mon = 0,
+                .tm_year = 126, /* 2026 */
+            };
+            rtc_set_time(rtc_dev, &default_tm);
+        }
         return 0;
     }
     LOG_WRN("PCF8563 RTC not available, using system timer");
