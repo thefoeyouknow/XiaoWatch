@@ -1,0 +1,33 @@
+#ifndef GADGETBRIDGE_H
+#define GADGETBRIDGE_H
+
+#include <zephyr/types.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char sender[64];
+    char title[64];
+    char body[128];
+    uint32_t id;
+} gb_notification_t;
+
+typedef void (*gb_notif_cb_t)(const gb_notification_t *notif);
+
+void gadgetbridge_init(gb_notif_cb_t notif_cb);
+void gadgetbridge_process_rx(const uint8_t *data, size_t len);
+
+void gadgetbridge_tx_status(int battery_pct, bool charging);
+void gadgetbridge_tx_version(void);
+void gadgetbridge_tx_activity(uint32_t steps);
+void gadgetbridge_tx_music_cmd(const char *command);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GADGETBRIDGE_H */

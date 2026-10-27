@@ -1,0 +1,90 @@
+/*
+ * Devicetree overlay for XiaoWatch on Seeed XIAO nRF52840 (and Sense)
+ * Hardware:
+ *   - Round GC9A01A 240x240 SPI display (CS: D1/P0.03, DC: D3/P0.29, BL: D6/P1.11)
+ *   - CST816S Capacitive Touch (I2C: 0x2E, SDA: D4/P0.04, SCL: D5/P0.05, INT: D7/P1.12)
+ *   - PCF8563 RTC (I2C: 0x51, shared on D4/D5)
+ *   - Battery Voltage Divider (ADC AIN0 on D0/P0.02)
+ */
+
+/ {
+    chosen {
+        zephyr,display = &gc9a01;
+        zephyr,keyboard-scan = &cst816s;
+    };
+
+    aliases {
+        display0 = &gc9a01;
+        touch0 = &cst816s;
+        rtc0 = &pcf8563;
+        backlight = &disp_bl;
+    };
+
+    leds {
+        compatible = "gpio-leds";
+        disp_bl: disp_bl {
+            gpios = <&gpio1 11 GPIO_ACTIVE_HIGH>;
+            label = "Display Backlight";
+        };
+    };
+
+    vbatt {
+        compatible = "voltage-divider";
+        io-channels = <&adc 0>;
+        output-ohms = <100000>;
+        full-ohms = <200000>;
+        power-gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+    };
+};
+
+/* I2C0: External header D4 (SDA / P0.04), D5 (SCL / P0.05) */
+&i2c0 {
+    status = "okay";
+    clock-frequency = <I2C_BITRATE_FAST>; /* 400kHz */
+
+    cst816s: cst816s@2e {
+        compatible = "hynitron,cst816s";
+        reg = <0x2e>;
+        irq-gpios = <&gpio1 12 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+        status = "okay";
+    };
+
+    pcf8563: pcf8563@51 {
+        compatible = "nxp,pcf8563";
+        reg = <0x51>;
+        status = "okay";
+    };
+};
+
+/* SPI2 / SPIM2: Display interface */
+&spi2 {
+    status = "okay";
+    cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; /* D1 / P0.03 */
+
+    gc9a01: gc9a01@0 {
+        compatible = "waveshare,gc9a01";
+        reg = <0>;
+        spi-max-frequency = <32000000>;
+        cmd-data-gpios = <&gpio0 29 GPIO_ACTIVE_LOW>; /* D3 / P0.29 */
+        width = <240>;
+        height = <240>;
+        pixel-format = <0>; /* RGB565 */
+        status = "okay";
+    };
+};
+
+/* SAADC: Round Display battery voltage divider on D0 (P0.02 = AIN0) */
+&adc {
+    #address-cells = <1>;
+    #size-cells = <0>;
+    status = "okay";
+
+    channel@0 {
+        reg = <0>;
+        zephyr,gain = "ADC_GAIN_1_6";
+        zephyr,reference = "ADC_REF_INTERNAL";
+        zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+        zephyr,input-positive = <NRF_SAADC_AIN0>;
+        zephyr,resolution = <12>;
+    };
+};

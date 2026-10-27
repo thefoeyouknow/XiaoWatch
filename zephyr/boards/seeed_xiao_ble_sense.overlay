@@ -1,0 +1,5 @@
+/*
+ * Devicetree overlay for XiaoWatch on Seeed XIAO nRF52840 Sense
+ * Inherits same pin configuration as seeed_xiao_ble with Sense IMU support
+ */
+#include "seeed_xiao_ble.overlay"
