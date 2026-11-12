@@ -4,12 +4,15 @@
 #include "watch_state.h"
 
 static K_MUTEX_DEFINE(ws_lock);
+static K_SEM_DEFINE(ui_wake_sem, 0, 1);
+static K_SEM_DEFINE(sensor_wake_sem, 0, 1);
+
 static watch_state_t ws = {
     .batt_pct = 0,
     .batt_mv = 0,
     .step_goal = 10000,
-    .sleep_timeout_sec = 30,
-    .brightness_pct = 100,
+    .sleep_timeout_sec = 15,
+    .brightness_pct = 75,
     .time_format_12h = true,
     .wrist_wake_en = true,
     .current_hour = 0,
@@ -19,6 +22,8 @@ static uint32_t prev_total_steps = 0;
 static int prev_day_of_year = -1;
 
 static atomic_t wake_request = ATOMIC_INIT(0);
+static atomic_t sleeping_state = ATOMIC_INIT(0);
+static atomic_t wrist_wake_atomic = ATOMIC_INIT(1);
 static int64_t last_activity_ms;
 
 K_MSGQ_DEFINE(notif_q, sizeof(gb_notification_t), 2, 4);
@@ -122,6 +127,7 @@ void ws_set_sleep_timeout_sec(uint32_t sec) {
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.sleep_timeout_sec = sec;
     k_mutex_unlock(&ws_lock);
+    ws_activity();
 }
 
 uint8_t ws_get_brightness_pct(void) {
@@ -135,6 +141,7 @@ void ws_set_brightness_pct(uint8_t pct) {
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.brightness_pct = pct;
     k_mutex_unlock(&ws_lock);
+    ws_activity();
 }
 
 bool ws_get_time_format_12h(void) {
@@ -151,22 +158,22 @@ void ws_set_time_format_12h(bool is_12h) {
 }
 
 bool ws_get_wrist_wake_en(void) {
-    k_mutex_lock(&ws_lock, K_FOREVER);
-    bool w = ws.wrist_wake_en;
-    k_mutex_unlock(&ws_lock);
-    return w;
+    return atomic_get(&wrist_wake_atomic) != 0;
 }
 
 void ws_set_wrist_wake_en(bool en) {
+    atomic_set(&wrist_wake_atomic, en ? 1 : 0);
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.wrist_wake_en = en;
     k_mutex_unlock(&ws_lock);
 }
 
-/* User activity (touch, wrist raise, notification) */
+/* User activity (touch ISR, wrist raise ISR, notification) */
 void ws_activity(void) {
     last_activity_ms = k_uptime_get();
     atomic_set(&wake_request, 1);
+    k_sem_give(&ui_wake_sem);
+    k_sem_give(&sensor_wake_sem);
 }
 
 int64_t ws_last_activity_ms(void) {
@@ -175,6 +182,25 @@ int64_t ws_last_activity_ms(void) {
 
 bool ws_take_wake_request(void) {
     return atomic_cas(&wake_request, 1, 0);
+}
+
+bool ws_is_sleeping(void) {
+    return atomic_get(&sleeping_state) != 0;
+}
+
+void ws_set_sleeping(bool sleeping) {
+    atomic_set(&sleeping_state, sleeping ? 1 : 0);
+    if (!sleeping) {
+        k_sem_give(&sensor_wake_sem);
+    }
+}
+
+void ws_wait_for_ui_wake(k_timeout_t timeout) {
+    k_sem_take(&ui_wake_sem, timeout);
+}
+
+void ws_wait_for_sensor_wake(k_timeout_t timeout) {
+    k_sem_take(&sensor_wake_sem, timeout);
 }
 
 /* Multi-Notification Management */

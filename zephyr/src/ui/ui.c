@@ -26,6 +26,14 @@ LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 /* Direct Hardware CST816S specs from Devicetree */
 static const struct i2c_dt_spec touch_i2c = I2C_DT_SPEC_GET(DT_NODELABEL(cst816s));
 static const struct gpio_dt_spec touch_int = GPIO_DT_SPEC_GET(DT_NODELABEL(cst816s), irq_gpios);
+static struct gpio_callback touch_int_cb_data;
+
+static void touch_int_isr(const struct device *dev, struct gpio_callback *cb, uint32_t pins) {
+    ARG_UNUSED(dev);
+    ARG_UNUSED(cb);
+    ARG_UNUSED(pins);
+    ws_activity();
+}
 
 #ifndef PI
 #define PI 3.14159265358979323846f
@@ -1257,9 +1265,12 @@ void ui_init(void) {
     lv_obj_clear_flag(lv_scr_act(), LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(lv_scr_act(), LV_SCROLLBAR_MODE_OFF);
 
-    /* Hardware touch interrupt pin init (P1.12 / D7 input with pull-up) */
+    /* Hardware touch interrupt pin init (P1.12 / D7 input with pull-up + falling-edge wake ISR) */
     if (touch_int.port && device_is_ready(touch_int.port)) {
         gpio_pin_configure(touch_int.port, touch_int.pin, GPIO_INPUT | GPIO_PULL_UP);
+        gpio_init_callback(&touch_int_cb_data, touch_int_isr, BIT(touch_int.pin));
+        gpio_add_callback(touch_int.port, &touch_int_cb_data);
+        gpio_pin_interrupt_configure(touch_int.port, touch_int.pin, GPIO_INT_EDGE_FALLING);
     }
 
     /* Style to permanently hide scrollbars across all states */

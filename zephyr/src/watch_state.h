@@ -7,6 +7,7 @@
 #ifndef WATCH_STATE_H
 #define WATCH_STATE_H
 
+#include <zephyr/kernel.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
@@ -62,10 +63,14 @@ void ws_set_time_format_12h(bool is_12h);
 bool ws_get_wrist_wake_en(void);
 void ws_set_wrist_wake_en(bool en);
 
-/* User activity (touch, wrist raise, notification) - resets the sleep timer and requests wake. */
+/* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);
 int64_t ws_last_activity_ms(void);
 bool ws_take_wake_request(void);
+bool ws_is_sleeping(void);
+void ws_set_sleeping(bool sleeping);
+void ws_wait_for_ui_wake(k_timeout_t timeout);
+void ws_wait_for_sensor_wake(k_timeout_t timeout);
 
 /* Multi-Notification Management */
 void ws_post_notification(const gb_notification_t *n);

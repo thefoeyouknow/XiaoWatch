@@ -26,6 +26,17 @@ static struct bt_uuid_128 nus_tx_uuid = BT_UUID_INIT_128(BT_UUID_NUS_TX_VAL);
 static struct bt_conn *current_conn = NULL;
 static ble_nus_received_cb_t on_rx_callback = NULL;
 static bool notify_enabled = false;
+static bool is_low_power_adv = false;
+static bool bt_ready = false;
+
+/* Fast advertising (100-150ms) when awake; Slow advertising (500-625ms) when sleeping */
+#define ADV_PARAM_FAST BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE, \
+                                       BT_GAP_ADV_FAST_INT_MIN_2, \
+                                       BT_GAP_ADV_FAST_INT_MAX_2, NULL)
+
+#define ADV_PARAM_SLOW BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE, \
+                                       0x0320, /* 500 ms */ \
+                                       0x03E8, /* 625 ms */ NULL)
 
 static void hello_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(hello_work, hello_work_fn);
@@ -135,11 +146,25 @@ static const struct bt_data sd[] = {
 };
 
 static void adv_work_fn(struct k_work *work) {
-    int err = bt_le_adv_start(BT_LE_ADV_CONN, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+    ARG_UNUSED(work);
+    if (!bt_ready || current_conn != NULL) {
+        return;
+    }
+    bt_le_adv_stop();
+    const struct bt_le_adv_param *param = is_low_power_adv ? ADV_PARAM_SLOW : ADV_PARAM_FAST;
+    int err = bt_le_adv_start(param, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
     if (err && err != -EALREADY) {
-        LOG_ERR("Advertising restart failed (err %d)", err);
-    } else {
-        LOG_INF("Advertising as '%s'", CONFIG_BT_DEVICE_NAME);
+        LOG_ERR("Advertising start failed (err %d)", err);
+    }
+}
+
+void ble_nus_set_low_power_adv(bool low_power) {
+    if (is_low_power_adv == low_power) {
+        return;
+    }
+    is_low_power_adv = low_power;
+    if (bt_ready && current_conn == NULL) {
+        k_work_submit(&adv_work);
     }
 }
 
@@ -168,9 +193,10 @@ int ble_nus_init(ble_nus_received_cb_t rx_callback) {
         LOG_ERR("Bluetooth init failed (err %d)", err);
         return err;
     }
+    bt_ready = true;
     LOG_INF("Bluetooth initialized");
 
-    err = bt_le_adv_start(BT_LE_ADV_CONN, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+    err = bt_le_adv_start(ADV_PARAM_FAST, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
     if (err) {
         LOG_ERR("Advertising failed to start (err %d)", err);
         return err;

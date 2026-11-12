@@ -9,6 +9,7 @@
 
 #include <zephyr/dt-bindings/display/panel.h>
 #include <zephyr/dt-bindings/gpio/nordic-nrf-gpio.h>
+#include <zephyr/dt-bindings/pwm/pwm.h>
 
 / {
     chosen {
@@ -26,6 +27,7 @@
         touch0 = &cst816s;
         rtc0 = &pcf8563;
         backlight = &disp_bl;
+        pwm-backlight = &pwm_led0;
     };
 
     lsm6ds3tr-c-en {
@@ -41,6 +43,14 @@
         disp_bl: disp_bl {
             gpios = <&gpio1 11 GPIO_ACTIVE_HIGH>;
             label = "Display Backlight";
+        };
+    };
+
+    pwmleds {
+        compatible = "pwm-leds";
+        pwm_led0: pwm_led_0 {
+            pwms = <&pwm0 0 PWM_USEC(1000) PWM_POLARITY_NORMAL>;
+            label = "Display Backlight PWM";
         };
     };
 
@@ -64,13 +74,44 @@
     };
 };
 
+/* Route PWM0 to P1.11 (D6 Display Backlight) instead of onboard Red LED */
+&pinctrl {
+    pwm0_default: pwm0_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 11)>;
+            /delete-property/ nordic,invert;
+        };
+    };
+    pwm0_sleep: pwm0_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 11)>;
+            low-power-enable;
+        };
+    };
+};
+
+/* Use ultra-low-power PORT sense (<0.1uA) instead of GPIOTE IN channels (~20uA) */
+&gpio0 {
+    sense-edge-mask = <0xffffffff>;
+};
+
+&gpio1 {
+    sense-edge-mask = <0xffffffff>;
+};
+
 /* Disable hardware UART0 so P1.11 (D6 Backlight) and P1.12 (D7 Touch INT) are free GPIOs */
 &uart0 {
     status = "disabled";
 };
 
-/* I2C1: External header D4 (SDA / P0.04), D5 (SCL / P0.05) */
+/* Disable unused IEEE 802.15.4 radio */
+&ieee802154 {
+    status = "disabled";
+};
+
+/* I2C1: External header D4 (SDA / P0.04), D5 (SCL / P0.05) with EasyDMA TWIM & Runtime PM */
 &i2c1 {
+    compatible = "nordic,nrf-twim";
     status = "okay";
     clock-frequency = <I2C_BITRATE_FAST>; /* 400kHz */
 
