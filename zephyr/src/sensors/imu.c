@@ -2,8 +2,7 @@
  * imu.c - LSM6DS3TR-C (XIAO nRF52840 Sense onboard IMU) via raw I2C.
  *
  * Uses the chip's embedded hardware pedometer and hardware wake-up interrupt
- * on INT1 (P0.11) so steps are counted and wrist-raise wakes the MCU with
- * zero I2C polling while asleep.
+ * on INT1 (P0.11) in Low-Power accelerometer mode (26 Hz, ~24 uA).
  *
  * Bus: i2c0 (SDA P0.07, SCL P0.27), addr 0x6A. Powered by the board's
  * "lsm6ds3tr-c-en" fixed regulator on P1.08 (needs CONFIG_REGULATOR=y).
@@ -42,9 +41,9 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 #define CTRL10_PEDO_RST     0x02
 #define CTRL10_PEDO_EN      0x10
 
-#define TAP_CFG_INT_PEDO_EN 0xC0  /* INTERRUPTS_ENABLE (0x80) | PEDO_EN (0x40), slope filter, pulsed INT */
-#define WAKE_UP_THS_375MG   0x0C  /* 12 * (2g / 64) = 375 mg slope threshold for wrist raise */
-#define MD1_CFG_INT1_WU     0x20  /* Route hardware Wake-Up interrupt to INT1 (P0.11) */
+#define TAP_CFG_INTERRUPTS_EN 0x80 /* INTERRUPTS_ENABLE (bit 7) only; keep INACT_EN=00 so 26Hz stays active */
+#define WAKE_UP_THS_187MG     0x06 /* 6 * (2g / 64) = 187.5 mg slope threshold for wrist raise */
+#define MD1_CFG_INT1_WU       0x20 /* Route hardware Wake-Up interrupt to INT1 (P0.11) */
 
 #if DT_NODE_EXISTS(DT_NODELABEL(lsm6ds3tr_c))
 static const struct i2c_dt_spec imu_i2c = I2C_DT_SPEC_GET(DT_NODELABEL(lsm6ds3tr_c));
@@ -104,9 +103,9 @@ int imu_init(void) {
     ret |= wr(REG_CTRL10_C, CTRL10_FUNC_EN | CTRL10_PEDO_EN);
 
     /* Configure Hardware Wrist-Wake Interrupt on INT1 (P0.11) */
-    ret |= wr(REG_TAP_CFG, TAP_CFG_INT_PEDO_EN);
+    ret |= wr(REG_TAP_CFG, TAP_CFG_INTERRUPTS_EN);
     ret |= wr(REG_WAKE_UP_DUR, 0x00);
-    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_375MG);
+    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_187MG);
     ret |= wr(REG_MD1_CFG, MD1_CFG_INT1_WU);
 
     if (ret != 0) {

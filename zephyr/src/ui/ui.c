@@ -336,6 +336,13 @@ static void build_pilot_face(lv_obj_t *parent) {
 }
 
 /* --- Direct Hardware CST816S Touch Read --- */
+bool ui_is_touch_pressed(void) {
+    if (!touch_int.port || !device_is_ready(touch_int.port)) {
+        return false;
+    }
+    return gpio_pin_get_raw(touch_int.port, touch_int.pin) == 0;
+}
+
 static bool touch_hw_read(int16_t *x, int16_t *y) {
     if (!device_is_ready(touch_int.port) || !device_is_ready(touch_i2c.bus)) {
         return false;

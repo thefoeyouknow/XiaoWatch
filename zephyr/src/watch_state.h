@@ -67,6 +67,7 @@ void ws_set_wrist_wake_en(bool en);
 void ws_activity(void);
 int64_t ws_last_activity_ms(void);
 bool ws_take_wake_request(void);
+void ws_clear_wake_state(void);
 bool ws_is_sleeping(void);
 void ws_set_sleeping(bool sleeping);
 void ws_wait_for_ui_wake(k_timeout_t timeout);

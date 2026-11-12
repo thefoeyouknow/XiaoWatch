@@ -184,6 +184,11 @@ bool ws_take_wake_request(void) {
     return atomic_cas(&wake_request, 1, 0);
 }
 
+void ws_clear_wake_state(void) {
+    atomic_set(&wake_request, 0);
+    k_sem_reset(&ui_wake_sem);
+}
+
 bool ws_is_sleeping(void) {
     return atomic_get(&sleeping_state) != 0;
 }

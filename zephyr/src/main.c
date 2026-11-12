@@ -25,6 +25,7 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 static const struct pwm_dt_spec bl_pwm = PWM_DT_SPEC_GET_OR(DT_ALIAS(pwm_backlight), {0});
 static const struct gpio_dt_spec bl_gpio = GPIO_DT_SPEC_GET_OR(DT_ALIAS(backlight), gpios, {0});
 static bool use_pwm_bl = false;
+static bool pwm_suspended = false;
 static uint8_t current_bl_pct = 255;
 
 /* Hardware Onboard LEDs (Seeed XIAO nRF52840 Sense) - kept strictly OFF to save ~7.5mA */
@@ -64,17 +65,41 @@ static void backlight_set_pct(uint8_t pct) {
     current_bl_pct = pct;
 
     if (use_pwm_bl) {
-        /* Perceptual brightness curve; 0% and 100% automatically stop NRF_PWM0 in pwm_nrfx.c */
+        if (pct == 0) {
+            /* Fully suspend PWM0 peripheral (0 uA) and drive P1.11 solidly LOW */
+            if (!pwm_suspended) {
+                pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_SUSPEND);
+                pwm_suspended = true;
+            }
+            if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
+                gpio_pin_configure_dt(&bl_gpio, GPIO_OUTPUT_INACTIVE);
+            }
+            return;
+        }
+
+        if (pwm_suspended) {
+            pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_RESUME);
+            pwm_suspended = false;
+        }
+
+        /*
+         * Keep duty_pct strictly in 18..99 so 0 < pulse < period is always true,
+         * avoiding pwm_nrfx's broken !needs_pwm stop path while giving smooth dimming.
+         */
         uint32_t duty_pct = pct;
-        if (pct == 25) {
-            duty_pct = 18;
-        } else if (pct == 50) {
+        if (pct <= 25) {
+            duty_pct = 20;
+        } else if (pct <= 50) {
             duty_pct = 45;
-        } else if (pct == 75) {
+        } else if (pct <= 75) {
             duty_pct = 75;
+        } else {
+            duty_pct = 99;
         }
         uint32_t pulse = (bl_pwm.period * duty_pct) / 100U;
-        pwm_set_pulse_dt(&bl_pwm, pulse);
+        if (pwm_set_pulse_dt(&bl_pwm, pulse) != 0 && bl_gpio.port && device_is_ready(bl_gpio.port)) {
+            gpio_pin_configure_dt(&bl_gpio, GPIO_OUTPUT_ACTIVE);
+        }
     } else if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
         gpio_pin_set_dt(&bl_gpio, pct > 0 ? 1 : 0);
     }
@@ -122,7 +147,7 @@ static void on_ble_rx(const uint8_t *data, size_t len) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* UI Thread: Event-driven LVGL rendering & deep display/SPI sleep management */
+/* UI Thread: Event-driven LVGL rendering & deep display sleep management     */
 /* -------------------------------------------------------------------------- */
 void ui_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p1);
@@ -130,7 +155,6 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p3);
 
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
-    const struct device *spi3_dev = DEVICE_DT_GET(DT_NODELABEL(spi3));
 
     if (device_is_ready(display_dev)) {
         display_blanking_off(display_dev);
@@ -153,48 +177,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     bool last_ble = false;
 
     while (1) {
-        /* If sleeping, block indefinitely with 0% CPU and 0 SPI traffic until hardware wake event */
-        if (is_sleeping) {
-            ws_wait_for_ui_wake(K_FOREVER);
-        }
-
-        /* Check Wake Request */
-        if (ws_take_wake_request()) {
-            if (is_sleeping) {
-                /* 1. Resume SPI3 and GC9A01A controller (SLPOUT 0x11) */
-                if (device_is_ready(spi3_dev)) {
-                    pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_RESUME);
-                }
-                if (device_is_ready(display_dev)) {
-                    pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
-                }
-
-                is_sleeping = false;
-                ws_set_sleeping(false);
-                ble_nus_set_low_power_adv(false);
-
-                /* Force immediate UI state sync before unblanking the screen */
-                last_sec = -1;
-                watch_state_t wake_s;
-                ws_get(&wake_s);
-                if (wake_s.time_valid) {
-                    last_sec = wake_s.time.tm_sec;
-                    ui_update_time(wake_s.time.tm_hour, wake_s.time.tm_min, wake_s.time.tm_sec);
-                    if (wake_s.time.tm_mday != last_day) {
-                        last_day = wake_s.time.tm_mday;
-                        ui_update_date(wake_s.time.tm_year + 1900, wake_s.time.tm_mon + 1,
-                                       wake_s.time.tm_mday, wake_s.time.tm_wday);
-                    }
-                }
-                lv_refr_now(NULL);
-
-                /* 2. Unblank panel (DISPON 0x29) and restore PWM backlight */
-                if (device_is_ready(display_dev)) {
-                    display_blanking_off(display_dev);
-                }
-                backlight_set_pct(compute_effective_brightness(&wake_s));
-            }
-        }
+        /* Consume any wake requests that occurred while already awake */
+        ws_take_wake_request();
 
         /* Check Incoming Notifications */
         gb_notification_t n;
@@ -207,9 +191,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         watch_state_t s;
         ws_get(&s);
 
-        if (!is_sleeping) {
-            backlight_set_pct(compute_effective_brightness(&s));
-        }
+        backlight_set_pct(compute_effective_brightness(&s));
 
         if (s.time_valid && s.time.tm_sec != last_sec) {
             last_sec = s.time.tm_sec;
@@ -243,10 +225,10 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
         /* Check Sleep Inactivity (configurable timeout) */
         uint32_t timeout_sec = s.sleep_timeout_sec;
-        if (timeout_sec > 0 && !is_sleeping) {
+        if (timeout_sec > 0) {
             int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
             if (idle_time >= ((int64_t)timeout_sec * 1000)) {
-                /* 1. Turn off backlight PWM (stops PWM0 peripheral) */
+                /* 1. Turn off backlight PWM (suspends PWM0 peripheral & drives P1.11 LOW) */
                 backlight_set_pct(0);
 
                 /* 2. Blank and suspend GC9A01A panel (DISPOFF 0x28 + SLPIN 0x10 -> ~15 uA) */
@@ -255,16 +237,59 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     pm_device_action_run(display_dev, PM_DEVICE_ACTION_SUSPEND);
                 }
 
-                /* 3. Suspend SPIM3 peripheral (releases 64MHz HFCLK & AHB bus lock -> saves ~1.4 mA) */
-                if (device_is_ready(spi3_dev)) {
-                    pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_SUSPEND);
-                }
-
-                /* 4. Switch BLE advertising to slow low-power interval if disconnected */
+                /* 3. Switch BLE advertising to slow low-power interval if disconnected */
                 ble_nus_set_low_power_adv(true);
 
                 is_sleeping = true;
                 ws_set_sleeping(true);
+
+                /* Clear any stale wake tokens from before sleep entry */
+                ws_clear_wake_state();
+
+                /*
+                 * Dedicated low-power sleep loop: zero LVGL redraws and zero SPI traffic.
+                 * Wakes immediately on touch ISR, IMU wrist-raise ISR/poll, BLE notification,
+                 * or direct touch INT pin level check.
+                 */
+                while (is_sleeping) {
+                    ws_wait_for_ui_wake(K_MSEC(100));
+
+                    if (ws_take_wake_request() || ui_is_touch_pressed()) {
+                        ws_activity();
+                        ws_clear_wake_state();
+                        is_sleeping = false;
+                        break;
+                    }
+                }
+
+                /* 4. Resume GC9A01A panel (SLPOUT 0x11 + DISPON 0x29) */
+                ws_set_sleeping(false);
+                ble_nus_set_low_power_adv(false);
+
+                if (device_is_ready(display_dev)) {
+                    pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
+                }
+
+                /* Sync time & redraw frame buffer before turning backlight on */
+                last_sec = -1;
+                watch_state_t wake_s;
+                ws_get(&wake_s);
+                if (wake_s.time_valid) {
+                    last_sec = wake_s.time.tm_sec;
+                    ui_update_time(wake_s.time.tm_hour, wake_s.time.tm_min, wake_s.time.tm_sec);
+                    if (wake_s.time.tm_mday != last_day) {
+                        last_day = wake_s.time.tm_mday;
+                        ui_update_date(wake_s.time.tm_year + 1900, wake_s.time.tm_mon + 1,
+                                       wake_s.time.tm_mday, wake_s.time.tm_wday);
+                    }
+                }
+                lv_obj_invalidate(lv_scr_act());
+                lv_refr_now(NULL);
+
+                if (device_is_ready(display_dev)) {
+                    display_blanking_off(display_dev);
+                }
+                backlight_set_pct(compute_effective_brightness(&wake_s));
                 continue;
             }
         }
@@ -324,7 +349,7 @@ K_THREAD_DEFINE(ble_thread_id, BLE_STACK_SIZE, ble_thread_entry, NULL, NULL, NUL
                 BLE_PRIORITY, 0, 0);
 
 /* -------------------------------------------------------------------------- */
-/* Sensor Thread: Event-aware RTC, Battery, and Hardware Pedometer sync       */
+/* Sensor Thread: Low-power wrist-wake, RTC, Battery, and Pedometer sync      */
 /* -------------------------------------------------------------------------- */
 void sensor_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p1);
@@ -335,19 +360,46 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
     rtc_sync_init();
     imu_init();
 
-    uint32_t batt_poll_counter = 0;
+    uint32_t tick_250ms = 0;
 
     while (1) {
-        /* 1. RTC Time */
-        struct tm timeinfo;
-        uint8_t cur_hour = 0;
-        if (rtc_sync_get_time(&timeinfo) == 0) {
-            ws_set_time(&timeinfo);
-            cur_hour = timeinfo.tm_hour;
+        bool sleeping = ws_is_sleeping();
+
+        /* 1. Low-power Wrist-Raise Wake check (4 Hz = 250ms interval, < 2.5 uA average) */
+        if (imu_is_ok() && ws_get_wrist_wake_en()) {
+            int16_t ax = 0, ay = 0, az = 0;
+            if (imu_read_accel_mg(&ax, &ay, &az) == 0) {
+                int32_t mag_sq = (int32_t)ax * ax + (int32_t)ay * ay + (int32_t)az * az;
+                /* 1.4g -> mag_sq > 1,960,000, 0.6g -> mag_sq < 360,000 */
+                if (mag_sq > 1960000 || mag_sq < 360000) {
+                    ws_activity();
+                    sleeping = false;
+                }
+            }
         }
 
-        /* 2. Battery (every 15s when awake, or every 60s wakeup when sleeping) */
-        if (batt_poll_counter == 0 || ws_is_sleeping()) {
+        /* 2. RTC Time & Steps: every 1s (4 ticks) when awake, or every 15s (60 ticks) when sleeping */
+        uint32_t sync_mod = sleeping ? 60 : 4;
+        if (tick_250ms % sync_mod == 0) {
+            struct tm timeinfo;
+            uint8_t cur_hour = 0;
+            if (rtc_sync_get_time(&timeinfo) == 0) {
+                ws_set_time(&timeinfo);
+                cur_hour = timeinfo.tm_hour;
+            }
+
+            if (imu_is_ok()) {
+                uint16_t steps = 0;
+                if (imu_read_steps(&steps) == 0) {
+                    ws_record_step_increment(cur_hour, (uint32_t)steps);
+                    ws_set_steps((uint32_t)steps, true);
+                }
+            }
+        }
+
+        /* 3. Battery ADC: every 15s (60 ticks) when awake, or every 60s (240 ticks) when sleeping */
+        uint32_t batt_mod = sleeping ? 240 : 60;
+        if (tick_250ms % batt_mod == 0) {
             uint16_t v_mv = 0;
             uint8_t soc = 0;
             if (battery_read(&v_mv, &soc) == 0) {
@@ -355,26 +407,15 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                 ws_set_battery(v_mv, soc, charging);
             }
         }
-        batt_poll_counter = (batt_poll_counter + 1) % 15;
 
-        /* 3. IMU Hardware Pedometer Steps */
-        if (imu_is_ok()) {
-            uint16_t steps = 0;
-            if (imu_read_steps(&steps) == 0) {
-                ws_record_step_increment(cur_hour, (uint32_t)steps);
-                ws_set_steps((uint32_t)steps, true);
-            }
-        }
+        tick_250ms++;
 
-        /*
-         * When display is sleeping, sleep 60s between background syncs (or wake immediately
-         * if user wakes the watch). When awake, sync every 1s for smooth second-hand/step updates.
-         */
-        if (ws_is_sleeping()) {
-            ws_wait_for_sensor_wake(K_SECONDS(60));
-            batt_poll_counter = 0;
+        /* If wrist-wake is disabled while sleeping, sleep 15s at a time; otherwise 250ms */
+        if (sleeping && !ws_get_wrist_wake_en()) {
+            ws_wait_for_sensor_wake(K_SECONDS(15));
+            tick_250ms = 0;
         } else {
-            ws_wait_for_sensor_wake(K_SECONDS(1));
+            k_msleep(250);
         }
     }
 }
