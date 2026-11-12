@@ -25,7 +25,6 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 static const struct pwm_dt_spec bl_pwm = PWM_DT_SPEC_GET_OR(DT_ALIAS(pwm_backlight), {0});
 static const struct gpio_dt_spec bl_gpio = GPIO_DT_SPEC_GET_OR(DT_ALIAS(backlight), gpios, {0});
 static bool use_pwm_bl = false;
-static bool pwm_suspended = false;
 static uint8_t current_bl_pct = 255;
 
 /* Hardware Onboard LEDs (Seeed XIAO nRF52840 Sense) - kept strictly OFF to save ~7.5mA */
@@ -65,11 +64,15 @@ static void backlight_set_pct(uint8_t pct) {
     current_bl_pct = pct;
 
     if (use_pwm_bl) {
+        enum pm_device_state pm_state = PM_DEVICE_STATE_ACTIVE;
         if (pct == 0) {
             /* Fully suspend PWM0 peripheral (0 uA) and drive P1.11 solidly LOW */
-            if (!pwm_suspended) {
-                pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_SUSPEND);
-                pwm_suspended = true;
+            if (pm_device_state_get(bl_pwm.dev, &pm_state) == 0 &&
+                pm_state != PM_DEVICE_STATE_SUSPENDED) {
+                int err = pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_SUSPEND);
+                if (err != 0 && err != -EALREADY) {
+                    LOG_ERR("[Power] PWM suspend failed (%d)", err);
+                }
             }
             if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
                 gpio_pin_configure_dt(&bl_gpio, GPIO_OUTPUT_INACTIVE);
@@ -77,14 +80,17 @@ static void backlight_set_pct(uint8_t pct) {
             return;
         }
 
-        if (pwm_suspended) {
-            pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_RESUME);
-            pwm_suspended = false;
+        if (pm_device_state_get(bl_pwm.dev, &pm_state) == 0 &&
+            pm_state == PM_DEVICE_STATE_SUSPENDED) {
+            int err = pm_device_action_run(bl_pwm.dev, PM_DEVICE_ACTION_RESUME);
+            if (err != 0 && err != -EALREADY) {
+                LOG_ERR("[Power] PWM resume failed (%d)", err);
+            }
         }
 
         /*
-         * Keep duty_pct strictly in 18..99 so 0 < pulse < period is always true,
-         * avoiding pwm_nrfx's broken !needs_pwm stop path while giving smooth dimming.
+         * Keep duty_pct strictly in 20..99 so 0 < pulse < period is always true,
+         * avoiding pwm_nrfx's !needs_pwm stop path while giving smooth dimming.
          */
         uint32_t duty_pct = pct;
         if (pct <= 25) {
@@ -97,8 +103,12 @@ static void backlight_set_pct(uint8_t pct) {
             duty_pct = 99;
         }
         uint32_t pulse = (bl_pwm.period * duty_pct) / 100U;
-        if (pwm_set_pulse_dt(&bl_pwm, pulse) != 0 && bl_gpio.port && device_is_ready(bl_gpio.port)) {
-            gpio_pin_configure_dt(&bl_gpio, GPIO_OUTPUT_ACTIVE);
+        int pwm_err = pwm_set_pulse_dt(&bl_pwm, pulse);
+        if (pwm_err != 0) {
+            LOG_ERR("[Power] pwm_set_pulse_dt failed (%d)", pwm_err);
+            if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
+                gpio_pin_configure_dt(&bl_gpio, GPIO_OUTPUT_ACTIVE);
+            }
         }
     } else if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
         gpio_pin_set_dt(&bl_gpio, pct > 0 ? 1 : 0);
@@ -228,13 +238,18 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         if (timeout_sec > 0) {
             int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
             if (idle_time >= ((int64_t)timeout_sec * 1000)) {
+                LOG_INF("[Power] Entering sleep (idle %lld ms)", idle_time);
+
                 /* 1. Turn off backlight PWM (suspends PWM0 peripheral & drives P1.11 LOW) */
                 backlight_set_pct(0);
 
                 /* 2. Blank and suspend GC9A01A panel (DISPOFF 0x28 + SLPIN 0x10 -> ~15 uA) */
                 if (device_is_ready(display_dev)) {
-                    display_blanking_on(display_dev);
-                    pm_device_action_run(display_dev, PM_DEVICE_ACTION_SUSPEND);
+                    int b_err = display_blanking_on(display_dev);
+                    int p_err = pm_device_action_run(display_dev, PM_DEVICE_ACTION_SUSPEND);
+                    if (b_err != 0 || (p_err != 0 && p_err != -EALREADY)) {
+                        LOG_ERR("[Power] Display sleep failed (blank=%d, pm=%d)", b_err, p_err);
+                    }
                 }
 
                 /* 3. Switch BLE advertising to slow low-power interval if disconnected */
@@ -252,9 +267,12 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                  * or direct touch INT pin level check.
                  */
                 while (is_sleeping) {
-                    ws_wait_for_ui_wake(K_MSEC(100));
+                    ws_wait_for_ui_wake(K_MSEC(500));
 
-                    if (ws_take_wake_request() || ui_is_touch_pressed()) {
+                    bool req = ws_take_wake_request();
+                    bool tch = ui_is_touch_pressed();
+                    if (req || tch) {
+                        LOG_INF("[Power] Waking (req=%d, touch=%d)", req, tch);
                         ws_activity();
                         ws_clear_wake_state();
                         is_sleeping = false;
@@ -267,7 +285,10 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 ble_nus_set_low_power_adv(false);
 
                 if (device_is_ready(display_dev)) {
-                    pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
+                    int p_err = pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
+                    if (p_err != 0 && p_err != -EALREADY) {
+                        LOG_ERR("[Power] Display resume failed (%d)", p_err);
+                    }
                 }
 
                 /* Sync time & redraw frame buffer before turning backlight on */
@@ -287,9 +308,14 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 lv_refr_now(NULL);
 
                 if (device_is_ready(display_dev)) {
-                    display_blanking_off(display_dev);
+                    int b_err = display_blanking_off(display_dev);
+                    if (b_err != 0) {
+                        LOG_ERR("[Power] Display unblank failed (%d)", b_err);
+                    }
                 }
-                backlight_set_pct(compute_effective_brightness(&wake_s));
+                uint8_t wake_bl = compute_effective_brightness(&wake_s);
+                backlight_set_pct(wake_bl);
+                LOG_INF("[Power] Wake complete (bl=%u%%)", wake_bl);
                 continue;
             }
         }
