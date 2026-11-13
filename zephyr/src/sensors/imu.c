@@ -66,7 +66,7 @@ static void imu_int1_isr(const struct device *dev, struct gpio_callback *cb, uin
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
     if (ws_get_wrist_wake_en()) {
-        ws_activity();
+        ws_activity_tagged("imu_int1_isr");
     }
 }
 #endif

@@ -65,6 +65,7 @@ void ws_set_wrist_wake_en(bool en);
 
 /* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);
+void ws_activity_tagged(const char *source);
 int64_t ws_last_activity_ms(void);
 bool ws_take_wake_request(void);
 void ws_clear_wake_state(void);

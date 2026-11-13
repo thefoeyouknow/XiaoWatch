@@ -169,13 +169,18 @@ void ws_set_wrist_wake_en(bool en) {
 }
 
 /* User activity (touch ISR, wrist raise ISR, notification) */
-void ws_activity(void) {
+void ws_activity_tagged(const char *source) {
     unsigned int key = irq_lock();
     last_activity_ms = k_uptime_get();
     irq_unlock(key);
     atomic_set(&wake_request, 1);
     k_sem_give(&ui_wake_sem);
     k_sem_give(&sensor_wake_sem);
+    printk("[Act] %s (up %lld ms)\n", source ? source : "unknown", k_uptime_get());
+}
+
+void ws_activity(void) {
+    ws_activity_tagged("unspecified");
 }
 
 int64_t ws_last_activity_ms(void) {

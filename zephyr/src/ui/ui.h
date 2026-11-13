@@ -24,6 +24,7 @@ void ui_refresh_activity(void);
 void ui_refresh_settings(void);
 void ui_navigate_to(lv_obj_t *target);
 bool ui_is_touch_pressed(void);
+void ui_touch_flush(void);
 
 #ifdef __cplusplus
 }

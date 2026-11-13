@@ -32,7 +32,7 @@ static void touch_int_isr(const struct device *dev, struct gpio_callback *cb, ui
     ARG_UNUSED(dev);
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
-    ws_activity();
+    ws_activity_tagged("touch_int_isr");
 }
 
 #ifndef PI
@@ -343,6 +343,15 @@ bool ui_is_touch_pressed(void) {
     return gpio_pin_get_raw(touch_int.port, touch_int.pin) == 0;
 }
 
+static bool touch_hw_read(int16_t *x, int16_t *y);
+
+void ui_touch_flush(void) {
+    if (ui_is_touch_pressed()) {
+        int16_t dummy_x = 0, dummy_y = 0;
+        touch_hw_read(&dummy_x, &dummy_y);
+    }
+}
+
 static bool touch_hw_read(int16_t *x, int16_t *y) {
     if (!device_is_ready(touch_int.port) || !device_is_ready(touch_i2c.bus)) {
         return false;
@@ -375,12 +384,12 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     int16_t tx = 0, ty = 0;
 
     if (touch_hw_read(&tx, &ty)) {
-        ws_activity();
         data->state = LV_INDEV_STATE_PRESSED;
         data->point.x = tx;
         data->point.y = ty;
 
         if (!gesture_active) {
+            ws_activity_tagged("touchpad_press");
             gesture_start_x = tx;
             gesture_start_y = ty;
             gesture_active = true;
