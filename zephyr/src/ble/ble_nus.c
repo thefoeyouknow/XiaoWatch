@@ -27,6 +27,9 @@ static struct bt_conn *current_conn = NULL;
 static ble_nus_received_cb_t on_rx_callback = NULL;
 static bool notify_enabled = false;
 static bool is_low_power_adv = false;
+static bool applied_low_power_adv = false;
+static bool adv_stopped_for_conn = false;
+static atomic_t suppress_recycled = ATOMIC_INIT(0);
 static bool bt_ready = false;
 
 /* Fast advertising (100-150ms) when awake; Slow advertising (500-625ms) when sleeping */
@@ -76,6 +79,7 @@ BT_GATT_SERVICE_DEFINE(nus_svc,
 
 /* Connection Callbacks */
 static void connected(struct bt_conn *conn, uint8_t err) {
+    adv_stopped_for_conn = true;
     if (err) {
         LOG_ERR("BLE connection failed (err %u)", err);
         return;
@@ -91,13 +95,24 @@ static void disconnected(struct bt_conn *conn, uint8_t reason) {
         bt_conn_unref(current_conn);
         current_conn = NULL;
     }
+    adv_stopped_for_conn = true;
     notify_enabled = false;
     ws_set_ble(false);
 }
 
 /* Called once the connection object is freed: safe point to re-advertise */
 static void recycled(void) {
-    k_work_submit(&adv_work);
+    /*
+     * Stopping connectable advertising in bt_le_adv_stop() frees the pre-allocated
+     * advertising conn object and triggers recycled() synchronously. Ignore it
+     * during deliberate interval reconfiguration so adv_work_fn never loops.
+     */
+    if (atomic_get(&suppress_recycled)) {
+        return;
+    }
+    if (bt_ready && current_conn == NULL && adv_stopped_for_conn) {
+        k_work_submit(&adv_work);
+    }
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -150,10 +165,39 @@ static void adv_work_fn(struct k_work *work) {
     if (!bt_ready || current_conn != NULL) {
         return;
     }
-    bt_le_adv_stop();
-    const struct bt_le_adv_param *param = is_low_power_adv ? ADV_PARAM_SLOW : ADV_PARAM_FAST;
+
+    bool target_low = is_low_power_adv;
+    if (!adv_stopped_for_conn && applied_low_power_adv == target_low) {
+        return;
+    }
+
+    if (!adv_stopped_for_conn) {
+        atomic_set(&suppress_recycled, 1);
+        bt_le_adv_stop();
+        atomic_set(&suppress_recycled, 0);
+        adv_stopped_for_conn = true;
+    }
+
+    const struct bt_le_adv_param *param = target_low ? ADV_PARAM_SLOW : ADV_PARAM_FAST;
     int err = bt_le_adv_start(param, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
-    if (err && err != -EALREADY) {
+    if (err == -EALREADY) {
+        atomic_set(&suppress_recycled, 1);
+        bt_le_adv_stop();
+        atomic_set(&suppress_recycled, 0);
+        err = bt_le_adv_start(param, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+    }
+
+    if (err == 0) {
+        unsigned int key = irq_lock();
+        if (current_conn == NULL) {
+            adv_stopped_for_conn = false;
+            applied_low_power_adv = target_low;
+        }
+        irq_unlock(key);
+        LOG_INF("[BLE] Advertising %s (%s ms)",
+                target_low ? "low-power" : "fast",
+                target_low ? "500-625" : "100-150");
+    } else if (err != -ENOMEM) {
         LOG_ERR("Advertising start failed (err %d)", err);
     }
 }
