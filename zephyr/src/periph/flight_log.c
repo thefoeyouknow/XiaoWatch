@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "flight_log.h"
+#include "health_log.h"
 #include "slot_mode.h"
 #include "watch_state.h"
 
@@ -277,7 +278,8 @@ static void flush_sd_locked(bool allow_spi_wake) {
     }
     k_mutex_unlock(&fl_buf_lock);
 
-    if (snap_len == 0U) {
+    bool health_pending = health_log_has_pending_sd();
+    if (snap_len == 0U && !health_pending) {
         return;
     }
 
@@ -292,27 +294,37 @@ static void flush_sd_locked(bool allow_spi_wake) {
 
     int rc = fs_mount(&sd_mnt);
     if (rc == 0) {
-        /* Rotate log if > 512 KB */
-        struct fs_dirent ent;
-        if (fs_stat(FL_LOG_PATH, &ent) == 0 && ent.size >= FL_MAX_FILE_BYTES) {
-            (void)fs_unlink(FL_OLD_PATH);
-            (void)fs_rename(FL_LOG_PATH, FL_OLD_PATH);
+        if (snap_len > 0U) {
+            /* Rotate log if > 512 KB */
+            struct fs_dirent ent;
+            if (fs_stat(FL_LOG_PATH, &ent) == 0 && ent.size >= FL_MAX_FILE_BYTES) {
+                (void)fs_unlink(FL_OLD_PATH);
+                (void)fs_rename(FL_LOG_PATH, FL_OLD_PATH);
+            }
+
+            struct fs_file_t f;
+            fs_file_t_init(&f);
+            rc = fs_open(&f, FL_LOG_PATH, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
+            if (rc == 0) {
+                (void)fs_write(&f, tx_snap, snap_len);
+                (void)fs_sync(&f);
+                (void)fs_close(&f);
+            } else {
+                LOG_WRN("[FL] fs_open failed (%d)", rc);
+            }
         }
 
-        struct fs_file_t f;
-        fs_file_t_init(&f);
-        rc = fs_open(&f, FL_LOG_PATH, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
-        if (rc == 0) {
-            (void)fs_write(&f, tx_snap, snap_len);
-            (void)fs_sync(&f);
-            (void)fs_close(&f);
-        } else {
-            LOG_WRN("[FL] fs_open failed (%d)", rc);
+        /* Piggyback completed 10-min health buckets & midnight daily rollups on the same SD mount */
+        if (health_pending) {
+            (void)health_log_flush_mounted_sd();
         }
+
         (void)fs_unmount(&sd_mnt);
     } else {
         /* Re-queue unsaved bytes if mount failed transiently */
-        append_raw(tx_snap, snap_len);
+        if (snap_len > 0U) {
+            append_raw(tx_snap, snap_len);
+        }
         LOG_WRN("[FL] fs_mount failed (%d)", rc);
     }
 

@@ -17,7 +17,7 @@ Hardware target: Seeed XIAO nRF52840 Sense + Seeed 1.28" Round Display (`GC9A01A
 
 ---
 
-## Phase 2 — Alarms *(Next Up)*
+## Phase 2 — Alarms *(Deferred until `µSonicSD` PCB arrives)*
 - [ ] 3 configurable alarms persisted in NVS (`hour`, `minute`, `enabled`, `daily/once`)
 - [ ] On-watch Alarm Manager UI (accessible from Quick Controls)
 - [ ] Deep-sleep RTC wake on alarm minute match
@@ -26,11 +26,11 @@ Hardware target: Seeed XIAO nRF52840 Sense + Seeed 1.28" Round Display (`GC9A01A
 
 ---
 
-## Phase 3 — Health Metrics Maintenance (24-Hour Ring Buffer + SD Ledger)
-- [ ] Upgrade live step storage in RAM + NVS to a **timestamped 24-hour rolling ring buffer** (144 × 10-minute buckets, matching Gadgetbridge's native Bangle.js Health format while aggregating into the 24-hour UI chart)
-- [ ] In `SD + USB` mode, flush completed buckets alongside `/SD:/WATCH.LOG` (reusing the single FatFS mount burst & `usb_owns_sd` lock) to `/SD:/HEALTH.CSV` (plus midnight daily rollups to `/SD:/DAILY.CSV`)
-- [ ] Preserve seamless offline buffering in RAM/NVS when USB MSC owns `D:\` or when running in `µSonicSD` mode
-- [ ] Optional Gadgetbridge historical health sync over BLE NUS
+## Phase 3 — Health Metrics Maintenance *(Complete & Hardware-Verified)*
+- [x] Upgrade live step storage in RAM + NVS (`xw/health`, seamless `xw/steps` legacy migration) to a **timestamped 24-hour rolling ring buffer** (144 × 10-minute buckets, matching Gadgetbridge's native Bangle.js Health format while aggregating into the 24-hour UI chart)
+- [x] In `SD + USB` mode, flush completed buckets alongside `/SD:/WATCH.LOG` (reusing the single FatFS mount burst & `usb_owns_sd` lock) to `/SD:/HEALTH.CSV` (plus midnight daily rollups to `/SD:/DAILY.CSV`)
+- [x] Preserve seamless offline buffering in RAM/NVS when USB MSC owns `D:\` or when running in `µSonicSD` mode
+- [x] Optional Gadgetbridge historical health sync (`GB({"t":"actfetch","ts":...})`) over BLE NUS + `scripts/analyze_watch_log.py --health` CLI summary
 
 ---
 

@@ -17,6 +17,7 @@
 #include "gadgetbridge.h"
 #include "ble_nus.h"
 #include "sensors/rtc_sync.h"
+#include "periph/health_log.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(gadgetbridge, LOG_LEVEL_INF);
@@ -24,6 +25,11 @@ LOG_MODULE_REGISTER(gadgetbridge, LOG_LEVEL_INF);
 static gb_notif_cb_t notification_callback = NULL;
 static char rx_buffer[1024];
 static size_t rx_idx = 0;
+
+static struct k_sem *actfetch_wake_sem = NULL;
+static atomic_t actfetch_pending = ATOMIC_INIT(0);
+static int64_t actfetch_since_sec = 0;
+static K_MUTEX_DEFINE(actfetch_lock);
 
 void gadgetbridge_init(gb_notif_cb_t notif_cb) {
     notification_callback = notif_cb;
@@ -60,12 +66,19 @@ static bool get_json_str(const char *json, const char *key, char *out, size_t ma
     return true;
 }
 
-static bool get_json_int(const char *json, const char *key, long *out) {
+static bool get_json_int64(const char *json, const char *key, int64_t *out) {
     char pattern[32];
     snprintf(pattern, sizeof(pattern), "\"%s\":", key);
     const char *p = strstr(json, pattern);
     if (!p) return false;
-    *out = strtol(p + strlen(pattern), NULL, 10);
+    *out = strtoll(p + strlen(pattern), NULL, 10);
+    return true;
+}
+
+static bool get_json_int(const char *json, const char *key, long *out) {
+    int64_t v = 0;
+    if (!get_json_int64(json, key, &v)) return false;
+    *out = (long)v;
     return true;
 }
 
@@ -104,7 +117,9 @@ static void handle_set_time(const char *line) {
         return;
     }
 
-    parse_tz_minutes(line, &s_tz_min);
+    if (parse_tz_minutes(line, &s_tz_min)) {
+        health_log_set_tz_min((int16_t)s_tz_min);
+    }
 
     time_t local = (time_t)(epoch + (long long)s_tz_min * 60);
     struct tm tm_local;
@@ -134,6 +149,20 @@ static void handle_gb_json(const char *json) {
         if (notification_callback) {
             notification_callback(&n);
         }
+    } else if (strcmp(type, "actfetch") == 0) {
+        int64_t ts = 0;
+        (void)get_json_int64(json, "ts", &ts);
+        if (ts > 100000000000LL) {
+            ts /= 1000LL; /* Normalize ms -> UTC seconds */
+        }
+        k_mutex_lock(&actfetch_lock, K_FOREVER);
+        actfetch_since_sec = ts;
+        k_mutex_unlock(&actfetch_lock);
+        atomic_set(&actfetch_pending, 1);
+        if (actfetch_wake_sem) {
+            k_sem_give(actfetch_wake_sem);
+        }
+        LOG_INF("GB actfetch requested (since=%lld)", ts);
     } else if (strcmp(type, "find") == 0 || strcmp(type, "vibrate") == 0) {
         ws_activity(); /* Wake the screen */
     } else {
@@ -147,6 +176,7 @@ static void process_line(const char *line) {
         handle_set_time(line);
     } else if (strstr(line, "setTimeZone(")) {
         if (parse_tz_minutes(line, &s_tz_min)) {
+            health_log_set_tz_min((int16_t)s_tz_min);
             LOG_INF("GB Timezone set to %+d minutes", s_tz_min);
         }
     }
@@ -230,4 +260,49 @@ int gadgetbridge_tx_activity(uint32_t step_delta) {
 void gadgetbridge_tx_music_cmd(const char *command) {
     char buf[64];
     gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"music\",\"n\":\"%s\"} \n", command));
+}
+
+void gadgetbridge_set_actfetch_sem(struct k_sem *sem) {
+    actfetch_wake_sem = sem;
+}
+
+void gadgetbridge_service_actfetch(void) {
+    if (!atomic_cas(&actfetch_pending, 1, 0)) {
+        return;
+    }
+    if (!ble_nus_is_connected()) {
+        return;
+    }
+
+    int64_t cursor_sec = 0;
+    k_mutex_lock(&actfetch_lock, K_FOREVER);
+    cursor_sec = actfetch_since_sec;
+    k_mutex_unlock(&actfetch_lock);
+
+    const char *start_msg = "{\"t\":\"actfetch\",\"state\":\"start\"} \n";
+    gb_send(start_msg, (int)strlen(start_msg));
+    k_msleep(25);
+
+    uint32_t sent = 0U;
+    int64_t next_sec = 0;
+    uint16_t steps = 0U;
+    while (ble_nus_is_connected() &&
+           health_log_next_actfetch(cursor_sec, &next_sec, &steps)) {
+        char buf[96];
+        int len = snprintf(buf, sizeof(buf),
+                           "{\"t\":\"act\",\"ts\":%lld,\"stp\":%u,\"hrm\":0,\"mov\":0} \n",
+                           next_sec * 1000LL, steps);
+        if (len > 0) {
+            (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+        }
+        cursor_sec = next_sec;
+        sent++;
+        k_msleep(25);
+    }
+
+    if (ble_nus_is_connected()) {
+        const char *end_msg = "{\"t\":\"actfetch\",\"state\":\"end\"} \n";
+        gb_send(end_msg, (int)strlen(end_msg));
+    }
+    LOG_INF("GB actfetch complete (%u buckets sent)", sent);
 }

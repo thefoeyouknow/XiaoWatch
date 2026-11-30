@@ -26,6 +26,11 @@ void gadgetbridge_tx_version(void);
 int  gadgetbridge_tx_activity(uint32_t step_delta);
 void gadgetbridge_tx_music_cmd(const char *command);
 
+/* Optional historical health sync (actfetch): bind wakeup sem & service pending fetches from ble_thread */
+struct k_sem;
+void gadgetbridge_set_actfetch_sem(struct k_sem *sem);
+void gadgetbridge_service_actfetch(void);
+
 #ifdef __cplusplus
 }
 #endif

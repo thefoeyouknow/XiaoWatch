@@ -9,6 +9,7 @@ Usage:
 """
 import argparse
 import collections
+import csv
 import os
 import re
 import sys
@@ -185,12 +186,76 @@ def analyze_session(idx, sess):
             )
 
 
+def analyze_health_csv(root_dir):
+    health_path = os.path.join(root_dir, "HEALTH.CSV")
+    daily_path = os.path.join(root_dir, "DAILY.CSV")
+    found_any = False
+
+    if os.path.exists(health_path):
+        found_any = True
+        by_day = collections.defaultdict(list)
+        with open(health_path, "r", newline="", errors="replace") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                d = row.get("date", "").strip()
+                if not d:
+                    continue
+                by_day[d].append(
+                    (
+                        row.get("time", ""),
+                        int(row.get("slot", 0) or 0),
+                        int(row.get("steps", 0) or 0),
+                        int(row.get("batt_mv", 0) or 0),
+                        int(row.get("batt_pct", 0) or 0),
+                        int(row.get("charging", 0) or 0),
+                    )
+                )
+        print("=" * 76)
+        print(f"HEALTH.CSV ({health_path}) — {sum(len(v) for v in by_day.values())} 10-min buckets across {len(by_day)} day(s)")
+        for day in sorted(by_day.keys()):
+            rows = sorted(by_day[day], key=lambda r: r[1])
+            tot_steps = sum(r[2] for r in rows)
+            active = sum(1 for r in rows if r[2] > 0)
+            mvs = [r[3] for r in rows if r[3] > 0]
+            pcts = [r[4] for r in rows if r[4] > 0]
+            batt_str = f"{pcts[0]}%->{pcts[-1]}%" if pcts else "n/a"
+            mv_str = f"{mvs[0]}->{mvs[-1]}mV" if mvs else "n/a"
+            print(
+                f"  {day}: {len(rows):3d} slots ({rows[0][0]}..{rows[-1][0]}) | "
+                f"steps={tot_steps:5d} (active={active:2d}) | batt={batt_str} ({mv_str})"
+            )
+    else:
+        print(f"No HEALTH.CSV found at {health_path}")
+
+    if os.path.exists(daily_path):
+        found_any = True
+        print("=" * 76)
+        print(f"DAILY.CSV ({daily_path})")
+        with open(daily_path, "r", newline="", errors="replace") as f:
+            for row in csv.DictReader(f):
+                print(
+                    f"  {row.get('date')}: steps={row.get('steps')}/{row.get('goal')} "
+                    f"({row.get('goal_pct')}%) | active_slots={row.get('active_slots')} | "
+                    f"peak={row.get('peak_hr')}:00 ({row.get('peak_hr_steps')}) | "
+                    f"end_batt={row.get('end_mv')}mV ({row.get('end_pct')}%)"
+                )
+
+    if not found_any:
+        sys.exit(1)
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Analyze XiaoWatch WATCH.LOG power & stability metrics")
-    ap.add_argument("path", nargs="?", default=r"D:\WATCH.LOG", help="Path to WATCH.LOG")
+    ap = argparse.ArgumentParser(description="Analyze XiaoWatch WATCH.LOG & HEALTH.CSV metrics")
+    ap.add_argument("path", nargs="?", default=r"D:\WATCH.LOG", help="Path to WATCH.LOG (or drive/dir for --health)")
     ap.add_argument("--all", action="store_true", help="Analyze all sessions >= 1 hour")
     ap.add_argument("--min-hours", type=float, default=1.0, help="Min hours for --all (default: 1.0)")
+    ap.add_argument("--health", action="store_true", help="Summarize HEALTH.CSV and DAILY.CSV on SD card")
     args = ap.parse_args()
+
+    if args.health:
+        root = args.path if os.path.isdir(args.path) else os.path.dirname(args.path) or "D:\\"
+        analyze_health_csv(root)
+        return
 
     if not os.path.exists(args.path):
         print(f"Log file not found: {args.path}")

@@ -3,6 +3,7 @@
 #include <string.h>
 #include "watch_state.h"
 #include "periph/slot_mode.h"
+#include "periph/health_log.h"
 
 static K_MUTEX_DEFINE(ws_lock);
 static K_SEM_DEFINE(ui_wake_sem, 0, 1);
@@ -56,25 +57,26 @@ bool ws_get_hms(int *hour, int *min, int *sec) {
 }
 
 void ws_set_time(const struct tm *t) {
-    bool day_rolled = false;
     int16_t md = (int16_t)(((t->tm_mon & 0xFF) << 8) | (t->tm_mday & 0xFF));
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.time = *t;
     ws.time_valid = true;
     ws.current_hour = t->tm_hour;
+    uint32_t goal = ws.step_goal;
+    steps_year = (int16_t)t->tm_year;
+    steps_mon_day = md;
+    k_mutex_unlock(&ws_lock);
 
-    /* Detect calendar day change using year + (mon, mday) since PCF8563 does not populate tm_yday */
-    if (steps_year != -1 && (steps_year != (int16_t)t->tm_year || steps_mon_day != md)) {
+    /* Advance 10-minute ring buffer and detect calendar midnight rollovers */
+    uint8_t evts = health_log_on_time(t, goal);
+    if (evts & HEALTH_EVT_DAY_ROLLED) {
+        k_mutex_lock(&ws_lock, K_FOREVER);
         ws.steps = 0;
         memset(ws.hourly_steps, 0, sizeof(ws.hourly_steps));
         last_saved_steps = 0;
-        day_rolled = true;
+        k_mutex_unlock(&ws_lock);
     }
-    steps_year = (int16_t)t->tm_year;
-    steps_mon_day = md;
-
-    k_mutex_unlock(&ws_lock);
-    if (day_rolled) {
+    if (evts != HEALTH_EVT_NONE) {
         slot_mode_schedule_steps_save();
     }
 }
@@ -85,6 +87,8 @@ void ws_set_battery(uint16_t mv, uint8_t pct, bool charging) {
     ws.batt_pct = pct;
     ws.charging = charging;
     k_mutex_unlock(&ws_lock);
+
+    health_log_on_battery(mv, pct, charging);
 }
 
 void ws_set_steps(uint32_t steps, bool imu_ok) {
@@ -120,11 +124,14 @@ void ws_set_step_goal(uint32_t goal) {
 
 void ws_update_hw_steps(uint16_t hw_steps, bool imu_ok) {
     bool should_save = false;
+    uint16_t valid_delta = 0U;
+
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.imu_ok = imu_ok;
     if (imu_ok) {
         uint16_t delta = (uint16_t)(hw_steps - last_hw_steps);
         if (delta > 0U && delta < 5000U) {
+            valid_delta = delta;
             ws.steps += delta;
             uint8_t hr = ws.current_hour % 24U;
             uint32_t cur_hr = ws.hourly_steps[hr] + delta;
@@ -136,6 +143,10 @@ void ws_update_hw_steps(uint16_t hw_steps, bool imu_ok) {
         last_hw_steps = hw_steps;
     }
     k_mutex_unlock(&ws_lock);
+
+    if (valid_delta > 0U) {
+        health_log_add_steps(valid_delta);
+    }
     if (should_save) {
         slot_mode_schedule_steps_save();
     }
@@ -147,9 +158,7 @@ void ws_record_step_increment(uint8_t current_hour, uint32_t total_steps) {
 }
 
 void ws_get_hourly_steps(uint16_t out[24]) {
-    k_mutex_lock(&ws_lock, K_FOREVER);
-    memcpy(out, ws.hourly_steps, sizeof(ws.hourly_steps));
-    k_mutex_unlock(&ws_lock);
+    health_log_get_today_hourly(out);
 }
 
 void ws_get_persisted_steps(uint32_t *total_steps, uint16_t hourly_out[24],

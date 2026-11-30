@@ -20,6 +20,7 @@
 #include "slot_mode.h"
 #include "usonic.h"
 #include "flight_log.h"
+#include "health_log.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(slot_mode, LOG_LEVEL_INF);
@@ -134,6 +135,9 @@ static xw_persisted_cfg_t loaded_cfg;
 static bool cfg_loaded = false;
 static xw_persisted_steps_t loaded_steps;
 static bool steps_loaded = false;
+static health_nvs_blob_t health_nvs_scratch;
+static bool health_loaded = false;
+static K_MUTEX_DEFINE(nvs_health_lock);
 static bool nvs_ready = false;
 
 static slot_mode_t active_mode = SLOT_MODE_SD_CARD;
@@ -198,6 +202,15 @@ static int xw_settings_set(const char *name, size_t len,
             cfg_loaded = true;
             return 0;
         }
+    } else if (strcmp(name, "health") == 0 && len == sizeof(health_nvs_blob_t)) {
+        ssize_t rc = read_cb(cb_arg, &health_nvs_scratch, sizeof(health_nvs_scratch));
+        if (rc == (ssize_t)sizeof(health_nvs_scratch) &&
+            health_nvs_scratch.magic == XW_HEALTH_MAGIC &&
+            health_nvs_scratch.version == XW_HEALTH_VER) {
+            health_loaded = true;
+            return 0;
+        }
+        memset(&health_nvs_scratch, 0, sizeof(health_nvs_scratch));
     } else if (strcmp(name, "steps") == 0 && len == sizeof(xw_persisted_steps_t)) {
         xw_persisted_steps_t tmp;
         ssize_t rc = read_cb(cb_arg, &tmp, sizeof(tmp));
@@ -262,18 +275,25 @@ void slot_mode_save_steps_now(void) {
     if (!nvs_ready) {
         return;
     }
-    xw_persisted_steps_t st;
-    memset(&st, 0, sizeof(st));
-    st.magic = XW_STEPS_MAGIC;
-    st.version = XW_STEPS_VER;
-    ws_get_persisted_steps(&st.total_steps, st.hourly_steps, &st.year, &st.yday);
 
-    int err = settings_save_one("xw/steps", &st, sizeof(st));
+    k_mutex_lock(&nvs_health_lock, K_FOREVER);
+    health_log_export_nvs(&health_nvs_scratch);
+    uint32_t saved_steps = health_nvs_scratch.today_steps;
+    uint16_t saved_dc = health_nvs_scratch.cur_date_code;
+    uint8_t saved_slot = health_nvs_scratch.cur_slot;
+    int err = settings_save_one("xw/health", &health_nvs_scratch, sizeof(health_nvs_scratch));
+    k_mutex_unlock(&nvs_health_lock);
+
     if (err == 0) {
-        ws_mark_steps_saved(st.total_steps);
-        LOG_INF("[NVS] Saved steps: %u (y=%d, d=%d)", st.total_steps, st.year, st.yday);
+        ws_mark_steps_saved(saved_steps);
+        int y = 0, m = 0, d = 0;
+        if (saved_dc != 0U) {
+            health_unpack_date(saved_dc, &y, &m, &d);
+        }
+        LOG_INF("[NVS] Saved health: %u steps (%04d-%02d-%02d slot=%u)",
+                saved_steps, y, m, d, saved_slot);
     } else {
-        LOG_ERR("[NVS] Failed to save steps (%d)", err);
+        LOG_ERR("[NVS] Failed to save health (%d)", err);
     }
 }
 
@@ -590,14 +610,36 @@ int slot_mode_init(void) {
         LOG_INF("[Slot] No NVS config yet -> defaulting to SD+USB mode");
     }
 
-    if (steps_loaded) {
+    if (health_loaded) {
+        health_log_restore_nvs(&health_nvs_scratch);
+        uint16_t restored_hourly[24];
+        health_log_get_today_hourly(restored_hourly);
+        uint16_t dc = health_log_get_cur_date_code();
+        int16_t ry = -1, rmd = -1;
+        if (dc != 0U) {
+            int y, m, d;
+            health_unpack_date(dc, &y, &m, &d);
+            ry = (int16_t)(y - 1900);
+            rmd = (int16_t)((((m - 1) & 0xFF) << 8) | (d & 0xFF));
+        }
+        uint32_t tot = health_log_get_today_steps();
+        ws_restore_persisted_steps(tot, restored_hourly, ry, rmd);
+        LOG_INF("[NVS] Restored 24h health ring: %u steps (dc=0x%04x, daily_q=%u)",
+                tot, dc, health_nvs_scratch.daily_pending_cnt);
+        flight_log_printf("NVS health restored: %u steps (dc=0x%04x dq=%u)",
+                          tot, dc, health_nvs_scratch.daily_pending_cnt);
+    } else if (steps_loaded) {
+        health_log_migrate_legacy(loaded_steps.total_steps,
+                                  loaded_steps.hourly_steps,
+                                  loaded_steps.year,
+                                  loaded_steps.yday);
         ws_restore_persisted_steps(loaded_steps.total_steps,
                                    loaded_steps.hourly_steps,
                                    loaded_steps.year,
                                    loaded_steps.yday);
-        LOG_INF("[NVS] Restored steps: %u (y=%d, d=%d)",
+        LOG_INF("[NVS] Migrated legacy steps -> 24h health ring: %u (y=%d, d=%d)",
                 loaded_steps.total_steps, loaded_steps.year, loaded_steps.yday);
-        flight_log_printf("NVS steps restored: %u (y=%d d=%d)",
+        flight_log_printf("NVS legacy steps migrated: %u (y=%d d=%d)",
                           loaded_steps.total_steps, loaded_steps.year, loaded_steps.yday);
     }
 

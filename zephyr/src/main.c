@@ -21,6 +21,7 @@
 #include "periph/slot_mode.h"
 #include "periph/usonic.h"
 #include "periph/flight_log.h"
+#include "periph/health_log.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -270,8 +271,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 usonic_stop_all();
                 wait_for_lvgl_flush_idle();
 
-                /* Batch SD card flushes (>=1 KB queued) so brief wakes don't power up the microSD */
-                if (flight_log_pending_bytes() >= 1024U) {
+                /* Batch SD card flushes (>=1 KB log, >=3 completed health slots, or daily rollup) */
+                if (flight_log_pending_bytes() >= 1024U || health_log_should_batch_flush()) {
                     flight_log_flush_sd(false);
                 }
 
@@ -455,12 +456,15 @@ K_THREAD_DEFINE(ui_thread_id, UI_STACK_SIZE, ui_thread_entry, NULL, NULL, NULL,
 /* -------------------------------------------------------------------------- */
 /* BLE Thread: Delta-only telemetry to minimize radio TX power                */
 /* -------------------------------------------------------------------------- */
+static K_SEM_DEFINE(ble_wake_sem, 0, 1);
+
 void ble_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);
     ARG_UNUSED(p3);
 
     gadgetbridge_init(on_notification_received);
+    gadgetbridge_set_actfetch_sem(&ble_wake_sem);
     ble_nus_init(on_ble_rx);
 
     int last_tx_batt = -1;
@@ -470,10 +474,20 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
     /* Seed from NVS-restored steps so a reboot never re-transmits already-synced steps */
     uint32_t last_tx_steps = boot_s.steps;
     int64_t last_step_tx_ms = -300000LL;
+    int64_t last_poll_ms = k_uptime_get();
     uint32_t keepalive_cycles = 0;
 
     while (1) {
-        k_sleep(K_SECONDS(60));
+        (void)k_sem_take(&ble_wake_sem, K_SECONDS(60));
+
+        /* Service on-demand Gadgetbridge historical health fetch immediately if requested */
+        gadgetbridge_service_actfetch();
+
+        int64_t now_ms = k_uptime_get();
+        if ((now_ms - last_poll_ms) < 55000LL) {
+            continue;
+        }
+        last_poll_ms = now_ms;
 
         if (ble_nus_is_connected()) {
             watch_state_t s;
@@ -495,7 +509,6 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
              * Enforce >= 5 minutes (300 s > 120 s) between "act" transmissions, send ONLY the
              * incremental delta, and NEVER reset last_tx_steps across BLE disconnects.
              */
-            int64_t now_ms = k_uptime_get();
             if ((now_ms - last_step_tx_ms) >= 300000LL) {
                 uint32_t step_delta = 0U;
                 if (s.steps > last_tx_steps) {
