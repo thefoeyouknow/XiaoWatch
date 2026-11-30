@@ -1,0 +1,705 @@
+/*
+ * slot_mode.c - NVS Persistence, Safe SPI3/PWM Pin-Muxing, microSD & USB Device Stack Next
+ */
+#include <zephyr/kernel.h>
+#include <zephyr/device.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/uart.h>
+#include <zephyr/pm/device.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/storage/disk_access.h>
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/usb/usbd.h>
+#include <zephyr/usb/class/usbd_msc.h>
+#include <zephyr/logging/log.h>
+#include <hal/nrf_gpio.h>
+#include <nrfx.h>
+#include <string.h>
+
+#include "slot_mode.h"
+#include "usonic.h"
+#include "flight_log.h"
+#include "watch_state.h"
+
+LOG_MODULE_REGISTER(slot_mode, LOG_LEVEL_INF);
+
+/* ============================================================================
+ * DTR-Gated CDC Console Hook
+ *
+ * Zephyr 3.7's usbd_cdc_acm.c re-submits tx_fifo_work in a tight zero-delay
+ * loop on its cooperative workqueue (prio -1) whenever cdc_acm_buf_alloc()
+ * returns NULL (i.e. USB is plugged in with COM port closed so host isn't
+ * draining Bulk IN). Gating uart_poll_out() on DTR == 1 eliminates that
+ * livelock completely while buffering the last 1 KB of logs for instant replay
+ * when a serial terminal connects.
+ * ============================================================================ */
+extern void __printk_hook_install(int (*fn)(int c));
+
+#define XW_LOG_RING_SIZE 1024U
+static char log_ring[XW_LOG_RING_SIZE];
+static uint32_t log_ring_head = 0U;
+static uint32_t log_ring_count = 0U;
+static atomic_t cdc_dtr_active = ATOMIC_INIT(0);
+static const struct device *const cdc_uart_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
+
+static int xw_console_char_out(int c) {
+    unsigned int key = irq_lock();
+    log_ring[log_ring_head] = (char)c;
+    log_ring_head = (log_ring_head + 1U) % XW_LOG_RING_SIZE;
+    if (log_ring_count < XW_LOG_RING_SIZE) {
+        log_ring_count++;
+    }
+    irq_unlock(key);
+
+    if (atomic_get(&cdc_dtr_active) != 0 && device_is_ready(cdc_uart_dev)) {
+        if (c == '\n') {
+            uart_poll_out(cdc_uart_dev, '\r');
+        }
+        uart_poll_out(cdc_uart_dev, (unsigned char)c);
+    }
+    return c;
+}
+
+static void log_flush_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    if (atomic_get(&cdc_dtr_active) == 0 || !device_is_ready(cdc_uart_dev)) {
+        return;
+    }
+
+    static char snap[XW_LOG_RING_SIZE];
+    uint32_t len = 0U;
+    unsigned int key = irq_lock();
+    len = log_ring_count;
+    uint32_t start = (log_ring_head + XW_LOG_RING_SIZE - len) % XW_LOG_RING_SIZE;
+    for (uint32_t i = 0; i < len; i++) {
+        snap[i] = log_ring[(start + i) % XW_LOG_RING_SIZE];
+    }
+    irq_unlock(key);
+
+    for (uint32_t i = 0; i < len; i++) {
+        if (atomic_get(&cdc_dtr_active) == 0) {
+            break;
+        }
+        if (snap[i] == '\n') {
+            uart_poll_out(cdc_uart_dev, '\r');
+        }
+        uart_poll_out(cdc_uart_dev, (unsigned char)snap[i]);
+        if ((i & 0x1FU) == 0x1FU) {
+            k_msleep(2);
+        }
+    }
+}
+static K_WORK_DEFINE(log_flush_work, log_flush_work_fn);
+
+static int xw_console_early_init(void) {
+    __printk_hook_install(xw_console_char_out);
+    return 0;
+}
+SYS_INIT(xw_console_early_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
+
+/* ============================================================================
+ * Persisted NVS Configuration (subtree "xw", key "xw/cfg")
+ * ============================================================================ */
+#define XW_CFG_MAGIC    0x58574346UL /* "XWCF" */
+#define XW_CFG_VERSION  1U
+#define XW_STEPS_MAGIC  0x58575354UL /* "XWST" */
+#define XW_STEPS_VER    1U
+
+typedef struct __packed {
+    uint32_t magic;
+    uint8_t  version;
+    uint8_t  slot_mode;         /* slot_mode_t */
+    uint8_t  watch_face;        /* 0..2 */
+    uint8_t  brightness_pct;    /* 25..100 */
+    uint32_t sleep_timeout_sec; /* 0, 15, 30, 60 */
+    uint8_t  time_format_12h;   /* 0/1 */
+    uint8_t  wrist_wake_en;     /* 0/1 */
+    uint16_t reserved;          /* future use */
+    uint32_t step_goal;
+} xw_persisted_cfg_t;
+
+typedef struct {
+    uint32_t magic;
+    uint8_t  version;
+    uint8_t  reserved;
+    int16_t  year;              /* tm_year, -1 if unset */
+    int16_t  yday;              /* tm_yday, -1 if unset */
+    uint16_t pad;
+    uint32_t total_steps;
+    uint16_t hourly_steps[24];
+} xw_persisted_steps_t;
+
+static xw_persisted_cfg_t loaded_cfg;
+static bool cfg_loaded = false;
+static xw_persisted_steps_t loaded_steps;
+static bool steps_loaded = false;
+static bool nvs_ready = false;
+
+static slot_mode_t active_mode = SLOT_MODE_SD_CARD;
+static atomic_t sd_ready = ATOMIC_INIT(0);
+static atomic_t sd_size_mb = ATOMIC_INIT(0);
+static atomic_t usb_vbus_present = ATOMIC_INIT(0);
+static bool usb_inited = false;
+static bool usb_enabled = false;
+static K_MUTEX_DEFINE(usb_lock);
+
+/* ============================================================================
+ * USB Device Stack Next (Runtime-selectable CDC-only vs CDC + MSC Composite)
+ * ============================================================================ */
+#define XW_USB_VID            0x2886U /* Seeed Studio VID */
+#define XW_USB_PID_USONIC     0x8045U /* CDC ACM Serial only */
+#define XW_USB_PID_SD_MSC     0x8046U /* Distinct PID for CDC ACM + MSC Composite */
+
+USBD_DEFINE_MSC_LUN(SD, "XiaoWtch", "XiaoWatch SD", "1.00");
+
+USBD_DEVICE_DEFINE(xw_usbd,
+                   DEVICE_DT_GET(DT_NODELABEL(zephyr_udc0)),
+                   XW_USB_VID, XW_USB_PID_USONIC);
+
+USBD_DESC_LANG_DEFINE(xw_lang);
+USBD_DESC_MANUFACTURER_DEFINE(xw_mfr, "Seeed / XiaoWatch");
+USBD_DESC_PRODUCT_DEFINE(xw_prod_usonic, "XiaoWatch uSonicSD");
+USBD_DESC_PRODUCT_DEFINE(xw_prod_sd, "XiaoWatch SD+USB");
+USBD_DESC_SERIAL_NUMBER_DEFINE(xw_sn);
+
+USBD_CONFIGURATION_DEFINE(xw_fs_config, USB_SCD_SELF_POWERED, 250);
+
+static void usb_vbus_work_fn(struct k_work *work);
+static K_WORK_DEFINE(usb_vbus_work, usb_vbus_work_fn);
+
+static void sd_probe_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(sd_probe_work, sd_probe_work_fn);
+
+static void cfg_save_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(cfg_save_work, cfg_save_work_fn);
+
+static void steps_save_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(steps_save_work, steps_save_work_fn);
+
+static void reboot_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_fn);
+
+static void dfu_reboot_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(dfu_reboot_work, dfu_reboot_work_fn);
+
+/* ============================================================================
+ * Settings Subsystem Handler
+ * ============================================================================ */
+static int xw_settings_set(const char *name, size_t len,
+                           settings_read_cb read_cb, void *cb_arg) {
+    if (strcmp(name, "cfg") == 0 && len == sizeof(xw_persisted_cfg_t)) {
+        xw_persisted_cfg_t tmp;
+        ssize_t rc = read_cb(cb_arg, &tmp, sizeof(tmp));
+        if (rc == (ssize_t)sizeof(tmp) &&
+            tmp.magic == XW_CFG_MAGIC &&
+            tmp.version == XW_CFG_VERSION) {
+            loaded_cfg = tmp;
+            cfg_loaded = true;
+            return 0;
+        }
+    } else if (strcmp(name, "steps") == 0 && len == sizeof(xw_persisted_steps_t)) {
+        xw_persisted_steps_t tmp;
+        ssize_t rc = read_cb(cb_arg, &tmp, sizeof(tmp));
+        if (rc == (ssize_t)sizeof(tmp) &&
+            tmp.magic == XW_STEPS_MAGIC &&
+            tmp.version == XW_STEPS_VER) {
+            loaded_steps = tmp;
+            steps_loaded = true;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(xw_cfg_handler, "xw", NULL, xw_settings_set, NULL, NULL);
+
+static void build_cfg_from_state(xw_persisted_cfg_t *out, slot_mode_t mode_override) {
+    watch_state_t s;
+    ws_get(&s);
+
+    memset(out, 0, sizeof(*out));
+    out->magic = XW_CFG_MAGIC;
+    out->version = XW_CFG_VERSION;
+    out->slot_mode = (uint8_t)mode_override;
+    out->watch_face = s.watch_face;
+    out->brightness_pct = s.brightness_pct;
+    out->sleep_timeout_sec = s.sleep_timeout_sec;
+    out->time_format_12h = s.time_format_12h ? 1U : 0U;
+    out->wrist_wake_en = s.wrist_wake_en ? 1U : 0U;
+    out->step_goal = s.step_goal;
+}
+
+static int save_cfg_now(slot_mode_t mode_to_save) {
+    if (!nvs_ready) {
+        return -ENODEV;
+    }
+    xw_persisted_cfg_t cfg;
+    build_cfg_from_state(&cfg, mode_to_save);
+    int err = settings_save_one("xw/cfg", &cfg, sizeof(cfg));
+    if (err != 0) {
+        LOG_ERR("[NVS] settings_save_one failed (%d)", err);
+    } else {
+        LOG_INF("[NVS] Saved cfg (mode=%u, face=%u, bl=%u%%, to=%us)",
+                cfg.slot_mode, cfg.watch_face, cfg.brightness_pct, cfg.sleep_timeout_sec);
+    }
+    return err;
+}
+
+static void cfg_save_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    save_cfg_now(active_mode);
+}
+
+void slot_mode_schedule_save(void) {
+    if (!nvs_ready) {
+        return;
+    }
+    k_work_reschedule(&cfg_save_work, K_SECONDS(1));
+}
+
+void slot_mode_save_steps_now(void) {
+    if (!nvs_ready) {
+        return;
+    }
+    xw_persisted_steps_t st;
+    memset(&st, 0, sizeof(st));
+    st.magic = XW_STEPS_MAGIC;
+    st.version = XW_STEPS_VER;
+    ws_get_persisted_steps(&st.total_steps, st.hourly_steps, &st.year, &st.yday);
+
+    int err = settings_save_one("xw/steps", &st, sizeof(st));
+    if (err == 0) {
+        ws_mark_steps_saved(st.total_steps);
+        LOG_INF("[NVS] Saved steps: %u (y=%d, d=%d)", st.total_steps, st.year, st.yday);
+    } else {
+        LOG_ERR("[NVS] Failed to save steps (%d)", err);
+    }
+}
+
+static void steps_save_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    slot_mode_save_steps_now();
+}
+
+void slot_mode_schedule_steps_save(void) {
+    if (!nvs_ready) {
+        return;
+    }
+    k_work_reschedule(&steps_save_work, K_SECONDS(30));
+}
+
+/* ============================================================================
+ * Hardware Pin-Muxing: SPI3 MISO (D9 / P1.14) & SD CS (D2 / P0.28)
+ * ============================================================================ */
+void slot_mode_on_spi3_resumed(void) {
+    const uint32_t target_sck  = NRF_GPIO_PIN_MAP(1, 13);
+    const uint32_t target_mosi = NRF_GPIO_PIN_MAP(1, 15);
+    const uint32_t target_miso = (active_mode == SLOT_MODE_SD_CARD)
+                                     ? NRF_GPIO_PIN_MAP(1, 14)
+                                     : 0xFFFFFFFFUL;
+
+    if (active_mode == SLOT_MODE_SD_CARD) {
+        /* Configure P1.14 (D9) as input with pull-up for SD MISO */
+        nrf_gpio_cfg_input(NRF_GPIO_PIN_MAP(1, 14), NRF_GPIO_PIN_PULLUP);
+    }
+
+    if (NRF_SPIM3->PSEL.SCK != target_sck ||
+        NRF_SPIM3->PSEL.MOSI != target_mosi ||
+        NRF_SPIM3->PSEL.MISO != target_miso) {
+        /* nRF52840 requires SPIM->ENABLE == 0 for PSEL writes to latch */
+        unsigned int key = irq_lock();
+        uint32_t prev_en = NRF_SPIM3->ENABLE;
+        if (prev_en != 0U) {
+            NRF_SPIM3->ENABLE = 0U;
+        }
+        NRF_SPIM3->PSEL.SCK  = target_sck;
+        NRF_SPIM3->PSEL.MOSI = target_mosi;
+        NRF_SPIM3->PSEL.MISO = target_miso;
+        if (prev_en != 0U) {
+            NRF_SPIM3->ENABLE = prev_en;
+        }
+        irq_unlock(key);
+    }
+}
+
+static bool sd_try_init_internal(void) {
+    if (active_mode != SLOT_MODE_SD_CARD) {
+        return false;
+    }
+
+    /* Make sure SPI3 is awake and MISO is attached before probing the SD card */
+    const struct device *spi3_dev = DEVICE_DT_GET(DT_NODELABEL(spi3));
+    if (device_is_ready(spi3_dev)) {
+        (void)pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_RESUME);
+    }
+    slot_mode_on_spi3_resumed();
+
+    /*
+     * Only call DEINIT if the disk was previously initialized (DISK_STATUS_OK).
+     * Calling DISK_IOCTL_CTRL_DEINIT on an uninitialized sdmmc_disk crashes inside
+     * card_ioctl() because card->lock and card->sdhc are zeroed until sd_init() runs.
+     * When disk_access_init() fails, refcnt stays 0 so calling it again retries cleanly.
+     */
+    if (disk_access_status("SD") == DISK_STATUS_OK) {
+        bool force = true;
+        (void)disk_access_ioctl("SD", DISK_IOCTL_CTRL_DEINIT, &force);
+    }
+
+    int rc = disk_access_init("SD");
+    if (rc != 0) {
+        /* Some 64GB+ SDXC cards need a second CMD0 wake-up pulse after power-on */
+        k_msleep(50);
+        rc = disk_access_init("SD");
+    }
+    if (rc != 0) {
+        atomic_set(&sd_ready, 0);
+        atomic_set(&sd_size_mb, 0);
+        LOG_WRN("[SD] No card detected or init failed (%d)", rc);
+        return false;
+    }
+
+    uint32_t sectors = 0;
+    uint32_t sector_sz = 512;
+    (void)disk_access_ioctl("SD", DISK_IOCTL_GET_SECTOR_COUNT, &sectors);
+    (void)disk_access_ioctl("SD", DISK_IOCTL_GET_SECTOR_SIZE, &sector_sz);
+
+    uint32_t mb = (uint32_t)(((uint64_t)sectors * (uint64_t)sector_sz) / (1024ULL * 1024ULL));
+    atomic_set(&sd_size_mb, (atomic_val_t)mb);
+    atomic_set(&sd_ready, 1);
+    LOG_INF("[SD] Card ready: %u sectors x %u B (%u MB)", sectors, sector_sz, mb);
+    flight_log_printf("SD ready: %u MB", mb);
+    return true;
+}
+
+static void sd_probe_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    if (atomic_get(&sd_ready) == 0) {
+        (void)sd_try_init_internal();
+    }
+    if (atomic_get(&sd_ready) != 0 && !slot_mode_usb_vbus_active()) {
+        flight_log_flush_sd(false);
+    }
+}
+
+bool slot_mode_retry_sd(void) {
+    return sd_try_init_internal();
+}
+
+bool slot_mode_is_sd_ready(uint32_t *size_mb_out) {
+    bool ok = (atomic_get(&sd_ready) != 0);
+    if (size_mb_out) {
+        *size_mb_out = ok ? (uint32_t)atomic_get(&sd_size_mb) : 0U;
+    }
+    return ok;
+}
+
+/* ============================================================================
+ * USB Device Stack Next Initialization & VBUS Power Gating
+ * ============================================================================ */
+static void usb_vbus_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+
+    k_mutex_lock(&usb_lock, K_FOREVER);
+    if (!usb_inited) {
+        k_mutex_unlock(&usb_lock);
+        return;
+    }
+
+    bool vbus = (atomic_get(&usb_vbus_present) != 0);
+    if (vbus && !usb_enabled) {
+        if (active_mode == SLOT_MODE_SD_CARD) {
+            /* Keep SPI3 awake while USB is connected and probe card if not mounted yet */
+            const struct device *spi3_dev = DEVICE_DT_GET(DT_NODELABEL(spi3));
+            if (device_is_ready(spi3_dev)) {
+                (void)pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_RESUME);
+            }
+            slot_mode_on_spi3_resumed();
+            if (atomic_get(&sd_ready) == 0) {
+                sd_try_init_internal();
+            }
+            /* Flush any buffered flight logs to /SD:/WATCH.LOG and unmount FatFS BEFORE Windows mounts MSC */
+            flight_log_printf("USB attached (mode=%s)",
+                              active_mode == SLOT_MODE_SD_CARD ? "SD+USB" : "uSonicSD");
+            flight_log_usb_acquire();
+        }
+        int err = usbd_enable(&xw_usbd);
+        if (err == 0 || err == -EALREADY) {
+            usb_enabled = true;
+            LOG_INF("[USB] VBUS ready -> USBD enabled (mode=%s)",
+                    active_mode == SLOT_MODE_SD_CARD ? "CDC+MSC" : "CDC-only");
+        } else {
+            LOG_ERR("[USB] usbd_enable failed (%d)", err);
+        }
+    } else if (!vbus && usb_enabled) {
+        int err = usbd_disable(&xw_usbd);
+        usb_enabled = false;
+        flight_log_usb_release();
+        flight_log_printf("USB detached (err=%d)", err);
+        LOG_INF("[USB] VBUS removed -> USBD disabled (%d), HFXO released", err);
+    }
+    k_mutex_unlock(&usb_lock);
+}
+
+static void xw_usbd_msg_cb(struct usbd_context *const ctx,
+                           const struct usbd_msg *const msg) {
+    ARG_UNUSED(ctx);
+    switch (msg->type) {
+    case USBD_MSG_VBUS_READY:
+        atomic_set(&usb_vbus_present, 1);
+        ws_activity_tagged("usb_vbus");
+        k_work_submit(&usb_vbus_work);
+        break;
+    case USBD_MSG_VBUS_REMOVED:
+        atomic_set(&cdc_dtr_active, 0);
+        atomic_set(&usb_vbus_present, 0);
+        k_work_submit(&usb_vbus_work);
+        break;
+    case USBD_MSG_CDC_ACM_CONTROL_LINE_STATE: {
+        uint32_t dtr = 0U;
+        if (msg->dev &&
+            uart_line_ctrl_get(msg->dev, UART_LINE_CTRL_DTR, &dtr) == 0) {
+            bool was = (atomic_get(&cdc_dtr_active) != 0);
+            atomic_set(&cdc_dtr_active, dtr ? 1 : 0);
+            if (dtr && !was) {
+                k_work_submit(&log_flush_work);
+            }
+        }
+        break;
+    }
+    case USBD_MSG_CDC_ACM_LINE_CODING: {
+        uint32_t baud = 0;
+        if (msg->dev &&
+            uart_line_ctrl_get(msg->dev, UART_LINE_CTRL_BAUD_RATE, &baud) == 0 &&
+            baud == 1200U) {
+            LOG_INF("[DFU] 1200-baud touch detected -> entering UF2 bootloader");
+            slot_mode_enter_dfu();
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static int usb_stack_init_for_mode(slot_mode_t mode) {
+    int err;
+
+    err = usbd_add_descriptor(&xw_usbd, &xw_lang);
+    if (err) return err;
+    err = usbd_add_descriptor(&xw_usbd, &xw_mfr);
+    if (err) return err;
+    err = usbd_add_descriptor(&xw_usbd,
+                              mode == SLOT_MODE_SD_CARD ? &xw_prod_sd : &xw_prod_usonic);
+    if (err) return err;
+    err = usbd_add_descriptor(&xw_usbd, &xw_sn);
+    if (err) return err;
+
+    err = usbd_add_configuration(&xw_usbd, USBD_SPEED_FS, &xw_fs_config);
+    if (err) return err;
+
+    /* Distinct PID per mode prevents Windows from caching stale CDC vs CDC+MSC descriptors */
+    (void)usbd_device_set_pid(&xw_usbd,
+                              mode == SLOT_MODE_SD_CARD ? XW_USB_PID_SD_MSC : XW_USB_PID_USONIC);
+
+    err = usbd_register_class(&xw_usbd, "cdc_acm_0", USBD_SPEED_FS, 1);
+    if (err) {
+        LOG_ERR("[USB] Failed to register cdc_acm_0 (%d)", err);
+        return err;
+    }
+
+    if (mode == SLOT_MODE_SD_CARD) {
+        err = usbd_register_class(&xw_usbd, "msc_0", USBD_SPEED_FS, 1);
+        if (err) {
+            LOG_ERR("[USB] Failed to register msc_0 (%d)", err);
+            return err;
+        }
+    }
+
+    /* IAD composite device triple */
+    (void)usbd_device_set_code_triple(&xw_usbd, USBD_SPEED_FS,
+                                      USB_BCC_MISCELLANEOUS, 0x02, 0x01);
+
+    err = usbd_msg_register_cb(&xw_usbd, xw_usbd_msg_cb);
+    if (err) return err;
+
+    err = usbd_init(&xw_usbd);
+    if (err) {
+        LOG_ERR("[USB] usbd_init failed (%d)", err);
+        return err;
+    }
+
+    k_mutex_lock(&usb_lock, K_FOREVER);
+    usb_inited = true;
+    k_mutex_unlock(&usb_lock);
+
+    /* If VBUS is already plugged in at boot (e.g. post-reboot), enable USBD right away */
+    if (!usbd_can_detect_vbus(&xw_usbd) ||
+        (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)) {
+        atomic_set(&usb_vbus_present, 1);
+        k_work_submit(&usb_vbus_work);
+    }
+
+    return 0;
+}
+
+bool slot_mode_usb_vbus_active(void) {
+    return (atomic_get(&usb_vbus_present) != 0) ||
+           ((NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) != 0);
+}
+
+/* ============================================================================
+ * Public Boot Init & Reboot Switcher
+ * ============================================================================ */
+int slot_mode_init(void) {
+    uint32_t resetreas = NRF_POWER->RESETREAS;
+    NRF_POWER->RESETREAS = resetreas;
+    LOG_INF("[Boot] RESETREAS=0x%08x", resetreas);
+    flight_log_init(resetreas);
+
+    /* 1. Initialize NVS settings subsystem and load persisted configuration */
+    int err = settings_subsys_init();
+    if (err == 0) {
+        nvs_ready = true;
+        err = settings_load_subtree("xw");
+        if (err != 0) {
+            LOG_WRN("[NVS] settings_load_subtree failed (%d)", err);
+        }
+    } else {
+        LOG_ERR("[NVS] settings_subsys_init failed (%d)", err);
+    }
+
+    if (cfg_loaded) {
+        active_mode = (loaded_cfg.slot_mode == SLOT_MODE_USONIC_SD)
+                          ? SLOT_MODE_USONIC_SD
+                          : SLOT_MODE_SD_CARD;
+        ws_restore_persisted(active_mode,
+                             loaded_cfg.watch_face,
+                             loaded_cfg.brightness_pct,
+                             loaded_cfg.sleep_timeout_sec,
+                             loaded_cfg.time_format_12h != 0,
+                             loaded_cfg.wrist_wake_en != 0,
+                             loaded_cfg.step_goal);
+        LOG_INF("[Slot] Loaded NVS config: mode=%s, face=%u, bl=%u%%, to=%us",
+                active_mode == SLOT_MODE_USONIC_SD ? "uSonicSD" : "SD+USB",
+                loaded_cfg.watch_face, loaded_cfg.brightness_pct,
+                loaded_cfg.sleep_timeout_sec);
+    } else {
+        active_mode = SLOT_MODE_SD_CARD;
+        ws_set_slot_mode(active_mode);
+        LOG_INF("[Slot] No NVS config yet -> defaulting to SD+USB mode");
+    }
+
+    if (steps_loaded) {
+        ws_restore_persisted_steps(loaded_steps.total_steps,
+                                   loaded_steps.hourly_steps,
+                                   loaded_steps.year,
+                                   loaded_steps.yday);
+        LOG_INF("[NVS] Restored steps: %u (y=%d, d=%d)",
+                loaded_steps.total_steps, loaded_steps.year, loaded_steps.yday);
+        flight_log_printf("NVS steps restored: %u (y=%d d=%d)",
+                          loaded_steps.total_steps, loaded_steps.year, loaded_steps.yday);
+    }
+
+    /* 2. Apply mode-specific GPIO / PWM / SPI3 hardware ownership */
+    if (active_mode == SLOT_MODE_SD_CARD) {
+        /* Release PWM1 (D2) and PWM2 (D9) so SPI3 & SD_CS have exclusive control */
+        const struct device *pwm1_dev = DEVICE_DT_GET(DT_NODELABEL(pwm1));
+        const struct device *pwm2_dev = DEVICE_DT_GET(DT_NODELABEL(pwm2));
+        if (device_is_ready(pwm1_dev)) {
+            (void)pm_device_action_run(pwm1_dev, PM_DEVICE_ACTION_SUSPEND);
+        }
+        if (device_is_ready(pwm2_dev)) {
+            (void)pm_device_action_run(pwm2_dev, PM_DEVICE_ACTION_SUSPEND);
+        }
+
+        /* Keep AMP_SD (NFC1 / P0.09) Hi-Z (0 uA) */
+        const struct gpio_dt_spec amp_sd = GPIO_DT_SPEC_GET_OR(DT_ALIAS(amp_sd), gpios, {0});
+        if (amp_sd.port && device_is_ready(amp_sd.port)) {
+            gpio_pin_configure_dt(&amp_sd, GPIO_DISCONNECTED);
+        }
+
+        /* Deassert SD CS (D2 / P0.28 = HIGH) while preserving GPIO_ACTIVE_LOW invert flag! */
+        const struct device *gpio0_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
+        if (device_is_ready(gpio0_dev)) {
+            gpio_pin_configure(gpio0_dev, 28, GPIO_OUTPUT_INACTIVE | GPIO_ACTIVE_LOW);
+        }
+        slot_mode_on_spi3_resumed();
+
+        /* Probe microSD card asynchronously right after UI boots so boot never blocks */
+        k_work_reschedule(&sd_probe_work, K_MSEC(300));
+    } else {
+        /* uSonicSD Mode: detach SPIM3 MISO forever and claim D2/PWM1, D9/PWM2, P0.09 */
+        slot_mode_on_spi3_resumed();
+        usonic_init();
+    }
+
+    /* 3. Bring up USB Device Stack Next (CDC-only in uSonicSD, CDC+MSC in SD mode) */
+    err = usb_stack_init_for_mode(active_mode);
+    if (err != 0) {
+        LOG_ERR("[Slot] USB stack init failed (%d)", err);
+    }
+
+    return 0;
+}
+
+slot_mode_t slot_mode_get_active(void) {
+    return active_mode;
+}
+
+static void reboot_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+
+    k_mutex_lock(&usb_lock, K_FOREVER);
+    if (usb_enabled) {
+        (void)usbd_disable(&xw_usbd);
+        usb_enabled = false;
+    }
+    k_mutex_unlock(&usb_lock);
+
+    k_msleep(80);
+    sys_reboot(SYS_REBOOT_COLD);
+}
+
+void slot_mode_request_switch(slot_mode_t new_mode) {
+    if (new_mode == active_mode) {
+        return;
+    }
+    LOG_INF("[Slot] Switching mode to %s -> saving NVS & rebooting...",
+            new_mode == SLOT_MODE_USONIC_SD ? "uSonicSD" : "SD+USB");
+
+    k_work_cancel_delayable(&cfg_save_work);
+    k_work_cancel_delayable(&steps_save_work);
+    usonic_stop_all();
+    ws_set_slot_mode(new_mode);
+    save_cfg_now(new_mode);
+    slot_mode_save_steps_now();
+
+    /* Give LVGL 250 ms to render the "Rebooting..." overlay before cold reset */
+    k_work_reschedule(&reboot_work, K_MSEC(250));
+}
+
+static void dfu_reboot_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+
+    slot_mode_save_steps_now();
+
+    k_mutex_lock(&usb_lock, K_FOREVER);
+    if (usb_enabled) {
+        (void)usbd_disable(&xw_usbd);
+        usb_enabled = false;
+    }
+    k_mutex_unlock(&usb_lock);
+
+    k_msleep(60);
+
+    /* Adafruit nRF52 Bootloader DFU_MAGIC_UF2_RESET (0x57) -> mounts XIAO-SENSE/XIAO-BOOT */
+    NRF_POWER->GPREGRET = 0x57U;
+    __DSB();
+    sys_reboot(SYS_REBOOT_COLD);
+}
+
+void slot_mode_enter_dfu(void) {
+    usonic_stop_all();
+    k_work_reschedule(&dfu_reboot_work, K_MSEC(150));
+}

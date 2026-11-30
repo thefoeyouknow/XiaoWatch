@@ -4,11 +4,11 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/pm/device.h>
-#include <zephyr/usb/usb_device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/version.h>
+#include <nrfx.h>
 #include <lvgl.h>
 
 #include "watch_state.h"
@@ -18,6 +18,9 @@
 #include "sensors/battery.h"
 #include "sensors/rtc_sync.h"
 #include "sensors/imu.h"
+#include "periph/slot_mode.h"
+#include "periph/usonic.h"
+#include "periph/flight_log.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -49,7 +52,8 @@ static void suspend_unused_peripherals(void) {
     /* Put onboard 2MB QSPI NOR flash into Deep Power-Down (<0.5 uA) */
     const struct device *qspi_flash = DEVICE_DT_GET(DT_NODELABEL(p25q16h));
     if (device_is_ready(qspi_flash)) {
-        pm_device_action_run(qspi_flash, PM_DEVICE_ACTION_SUSPEND);
+        int rc = pm_device_action_run(qspi_flash, PM_DEVICE_ACTION_SUSPEND);
+        LOG_INF("[Power] QSPI flash DPD suspend: %d", rc);
     }
 #endif
 }
@@ -117,7 +121,7 @@ static uint8_t compute_effective_brightness(const watch_state_t *s) {
 
 /* Thread Stacks & Priorities */
 #define UI_STACK_SIZE       4096
-#define UI_PRIORITY         5
+#define UI_PRIORITY         1
 
 #define BLE_STACK_SIZE      2048
 #define BLE_PRIORITY        6
@@ -135,6 +139,24 @@ static void on_ble_rx(const uint8_t *data, size_t len) {
     gadgetbridge_process_rx(data, len);
 }
 
+/* Wait until LVGL's background flush thread finishes its last SPI3 transfer */
+static void wait_for_lvgl_flush_idle(void) {
+    lv_disp_t *disp = lv_disp_get_default();
+    if (!disp || !disp->driver || !disp->driver->draw_buf) {
+        return;
+    }
+    int i;
+    for (i = 0; i < 60 && disp->driver->draw_buf->flushing; i++) {
+        k_msleep(5);
+    }
+    if (disp->driver->draw_buf->flushing) {
+        LOG_ERR("[UI] LVGL flush timeout! (flushing=1, PSEL=%08x/%08x/%08x)",
+                NRF_SPIM3->PSEL.SCK, NRF_SPIM3->PSEL.MOSI, NRF_SPIM3->PSEL.MISO);
+        flight_log_printf("ERR lvgl_flush_to psel=%x/%x/%x",
+                          NRF_SPIM3->PSEL.SCK, NRF_SPIM3->PSEL.MOSI, NRF_SPIM3->PSEL.MISO);
+    }
+}
+
 /* -------------------------------------------------------------------------- */
 /* UI Thread: Event-driven LVGL rendering & deep display sleep management     */
 /* -------------------------------------------------------------------------- */
@@ -144,19 +166,25 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p3);
 
     const struct device *display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
-
-    if (device_is_ready(display_dev)) {
-        display_blanking_off(display_dev);
-    }
+    const struct device *spi3_dev = DEVICE_DT_GET(DT_NODELABEL(spi3));
 
     ui_init();
     lv_refr_now(NULL);
+    wait_for_lvgl_flush_idle();
+    if (device_is_ready(display_dev)) {
+        int b_err = display_blanking_off(display_dev);
+        LOG_INF("[UI] Display boot ready (unblank=%d, PSEL=%02x/%02x/%02x)",
+                b_err, NRF_SPIM3->PSEL.SCK & 0xFFU,
+                NRF_SPIM3->PSEL.MOSI & 0xFFU, NRF_SPIM3->PSEL.MISO & 0xFFU);
+    }
     backlight_init();
 
     /* Record initial activity */
     ws_activity();
 
     bool is_sleeping = false;
+    bool quick_glance = false;
+    int64_t glance_start_ms = 0;
     int last_sec = -1;
     int last_day = -1;
     int last_batt = -1;
@@ -166,6 +194,9 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     bool last_ble = false;
 
     while (1) {
+        flight_log_wdt_feed();
+        flight_log_set_stage(FL_STAGE_AWAKE);
+
         /* Consume any wake requests that occurred while already awake */
         ws_take_wake_request();
 
@@ -174,105 +205,202 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         if (ws_get_notification(&n)) {
             ui_show_notification(n.sender, n.title, n.body);
             ui_refresh_notifications();
+            usonic_play_pattern(USONIC_PAT_NOTIF);
         }
 
-        /* Update UI from shared state */
+        /* Update UI from shared state (skip mid-swipe so 1Hz ticks never stall a panel slide) */
         watch_state_t s;
         ws_get(&s);
 
-        backlight_set_pct(compute_effective_brightness(&s));
+        if (!ui_is_sliding()) {
+            backlight_set_pct(compute_effective_brightness(&s));
 
-        if (s.time_valid && s.time.tm_sec != last_sec) {
-            last_sec = s.time.tm_sec;
-            ui_update_time(s.time.tm_hour, s.time.tm_min, s.time.tm_sec);
+            if (s.time_valid && s.time.tm_sec != last_sec) {
+                last_sec = s.time.tm_sec;
+                ui_update_time(s.time.tm_hour, s.time.tm_min, s.time.tm_sec);
 
-            if (s.time.tm_mday != last_day) {
-                last_day = s.time.tm_mday;
-                ui_update_date(s.time.tm_year + 1900, s.time.tm_mon + 1,
-                               s.time.tm_mday, s.time.tm_wday);
+                if (s.time.tm_mday != last_day) {
+                    last_day = s.time.tm_mday;
+                    ui_update_date(s.time.tm_year + 1900, s.time.tm_mon + 1,
+                                   s.time.tm_mday, s.time.tm_wday);
+                }
+            }
+
+            if (s.batt_pct != last_batt || s.charging != last_charging) {
+                last_batt = s.batt_pct;
+                last_charging = s.charging;
+                ui_update_battery(s.batt_pct, s.charging);
+            }
+
+            if (s.steps != last_steps || s.step_goal != last_goal) {
+                last_steps = s.steps;
+                last_goal = s.step_goal;
+                ui_update_steps(s.steps, s.step_goal);
+            }
+
+            if (s.ble_connected != last_ble) {
+                last_ble = s.ble_connected;
+                ui_update_ble(s.ble_connected);
             }
         }
 
-        if (s.batt_pct != last_batt || s.charging != last_charging) {
-            last_batt = s.batt_pct;
-            last_charging = s.charging;
-            ui_update_battery(s.batt_pct, s.charging);
-        }
+        uint32_t next_ms = lv_timer_handler();
 
-        if (s.steps != last_steps || s.step_goal != last_goal) {
-            last_steps = s.steps;
-            last_goal = s.step_goal;
-            ui_update_steps(s.steps, s.step_goal);
-        }
-
-        if (s.ble_connected != last_ble) {
-            last_ble = s.ble_connected;
-            ui_update_ble(s.ble_connected);
-        }
-
-        lv_timer_handler();
-
-        /* Check Sleep Inactivity (configurable timeout) */
+        /* Check Sleep Inactivity (configurable timeout; 6s quick-glance on IMU/BLE wakes until touched) */
         uint32_t timeout_sec = s.sleep_timeout_sec;
         if (timeout_sec > 0) {
-            int64_t idle_time = k_uptime_get() - ws_last_activity_ms();
-            if (idle_time >= ((int64_t)timeout_sec * 1000)) {
+            int64_t last_act = ws_last_activity_ms();
+            if (quick_glance && last_act > glance_start_ms) {
+                quick_glance = false;
+            }
+            uint32_t eff_timeout_sec = (quick_glance && timeout_sec > 6U) ? 6U : timeout_sec;
+            int64_t idle_time = k_uptime_get() - last_act;
+            if (idle_time >= ((int64_t)eff_timeout_sec * 1000)) {
+                quick_glance = false;
                 LOG_INF("[Power] Entering sleep (idle %lld ms)", idle_time);
+                flight_log_set_stage(FL_STAGE_SLEEP_ENTER);
+                flight_log_printf("SLEEP enter idle=%lldms batt=%umV(%u%%) steps=%u ble=%d vbus=%d tch=%d",
+                                  idle_time, s.batt_mv, s.batt_pct, s.steps,
+                                  s.ble_connected ? 1 : 0,
+                                  slot_mode_usb_vbus_active() ? 1 : 0,
+                                  ui_is_touch_pressed() ? 1 : 0);
 
-                /* 1. Turn off backlight PWM (suspends PWM0 peripheral & drives P1.11 LOW) */
+                /* 1. Turn off backlight PWM, silence uSonicSD, and drain async LVGL SPI flush */
                 backlight_set_pct(0);
+                usonic_stop_all();
+                wait_for_lvgl_flush_idle();
+
+                /* Batch SD card flushes (>=1 KB queued) so brief wakes don't power up the microSD */
+                if (flight_log_pending_bytes() >= 1024U) {
+                    flight_log_flush_sd(false);
+                }
 
                 /* 2. Blank and suspend GC9A01A panel (DISPOFF 0x28 + SLPIN 0x10 -> ~15 uA) */
+                flight_log_set_stage(FL_STAGE_SLEEP_DISP_OFF);
                 if (device_is_ready(display_dev)) {
                     int b_err = display_blanking_on(display_dev);
                     int p_err = pm_device_action_run(display_dev, PM_DEVICE_ACTION_SUSPEND);
                     if (b_err != 0 || (p_err != 0 && p_err != -EALREADY)) {
                         LOG_ERR("[Power] Display sleep failed (blank=%d, pm=%d)", b_err, p_err);
+                        flight_log_printf("ERR disp_sleep blank=%d pm=%d", b_err, p_err);
                     }
+                }
+
+                /* Suspend SPI3 peripheral (and apply Errata 195 to save ~1.4 mA) UNLESS
+                 * USB VBUS is attached in SD Card mode (host may be accessing USB MSC). */
+                flight_log_set_stage(FL_STAGE_SLEEP_SPI_OFF);
+                bool keep_spi3_for_usb =
+                    (slot_mode_get_active() == SLOT_MODE_SD_CARD) && slot_mode_usb_vbus_active();
+                if (!keep_spi3_for_usb && device_is_ready(spi3_dev)) {
+                    int s_err = pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_SUSPEND);
+                    if (s_err != 0 && s_err != -EALREADY) {
+                        LOG_ERR("[Power] SPI3 suspend failed (%d)", s_err);
+                    }
+                    /* Power-cycle SPIM3 for Errata 195 (0 uA in sleep); PM RESUME restores PSEL */
+                    *(volatile uint32_t *)0x4002F004 = 1;
                 }
 
                 /* 3. Switch BLE advertising to slow low-power interval if disconnected */
                 ble_nus_set_low_power_adv(true);
 
-                is_sleeping = true;
-                ws_set_sleeping(true);
+                int64_t sleep_start_ms = k_uptime_get();
+                ws_record_sleep_enter(s.batt_mv);
 
-                /* Flush any pending touch interrupt so P1.12 is deasserted before sleep */
+                /* Flush any pending touch interrupt and clear wake state BEFORE arming wake IRQs */
                 ui_touch_flush();
                 ws_clear_wake_state();
 
+                is_sleeping = true;
+                ws_set_sleeping(true);
+
+                /* Arm one-shot low-power LEVEL wake interrupts (<1 uA PORT SENSE, no GPIOTE IN channels) */
+                ui_touch_enable_wake_irq(true);
+                imu_enable_wake_irq(true);
+                flight_log_set_stage(FL_STAGE_SLEEP_LOOP);
+
                 /*
                  * Dedicated low-power sleep loop: zero LVGL redraws and zero SPI traffic.
-                 * Wakes immediately on touch ISR, IMU wrist-raise ISR, BLE notification,
-                 * or direct touch INT pin level check.
+                 * Wakes immediately on touch ISR, qualified IMU wrist-raise, or BLE notification.
                  */
+                uint32_t sleep_ticks = 0;
+                bool wake_is_glance = false;
                 while (is_sleeping) {
-                    ws_wait_for_ui_wake(K_MSEC(500));
+                    flight_log_wdt_feed();
+                    ws_wait_for_ui_wake(K_SECONDS(5));
+                    flight_log_wdt_feed();
+                    sleep_ticks++;
 
                     bool req = ws_take_wake_request();
                     bool tch = ui_is_touch_pressed();
-                    if (req || tch) {
-                        LOG_INF("[Power] Waking (req=%d, touch=%d)", req, tch);
+                    bool imu_wake = (!req && !tch) ? imu_check_wake_gesture() : false;
+
+                    watch_state_t slp_s;
+                    ws_get(&slp_s);
+                    flight_log_update_diag(slp_s.batt_mv, tch ? 1U : 0U,
+                                           imu_wake ? 1U : 0U, sleep_ticks);
+
+                    if (req || tch || imu_wake) {
+                        uint32_t sleep_sec = (uint32_t)((k_uptime_get() - sleep_start_ms) / 1000);
+                        const char *reason = tch ? "touch" : (imu_wake ? "imu" : "ble/req");
+                        wake_is_glance = !tch;
+                        ws_record_sleep_exit(sleep_sec, reason);
+                        ws_power_diag_t diag;
+                        ws_get_power_diag(&diag);
+                        LOG_INF("[Power] Waking (%s) after %u s (tot_slp=%u s, tch=%u, imu=%u, filt=%u, enter=%u mV)",
+                                reason, sleep_sec, diag.total_sleep_sec,
+                                diag.wakes_touch, diag.wakes_imu, diag.imu_filtered, diag.sleep_enter_mv);
+                        flight_log_printf("WAKE (%s) slp=%us tot=%us tch=%u imu=%u filt=%u batt=%umV",
+                                          reason, sleep_sec, diag.total_sleep_sec,
+                                          diag.wakes_touch, diag.wakes_imu,
+                                          diag.imu_filtered, slp_s.batt_mv);
                         ws_activity_tagged("ui_wake");
                         ws_clear_wake_state();
                         ui_touch_flush();
                         is_sleeping = false;
                         break;
                     }
+
+                    /* Every 30 minutes (360 x 5s ticks) in sleep, append a heartbeat & flush to /SD:/WATCH.LOG */
+                    if ((sleep_ticks % 360U) == 0U) {
+                        ws_power_diag_t diag;
+                        ws_get_power_diag(&diag);
+                        flight_log_printf("SLEEP_HB ticks=%u batt=%umV(%u%%) steps=%u ble=%d filt=%u tch=%d",
+                                          sleep_ticks, slp_s.batt_mv, slp_s.batt_pct,
+                                          slp_s.steps, slp_s.ble_connected ? 1 : 0,
+                                          diag.imu_filtered, tch ? 1 : 0);
+                        flight_log_flush_sd(!slot_mode_usb_vbus_active());
+                    }
                 }
 
-                /* 4. Resume GC9A01A panel (SLPOUT 0x11 + DISPON 0x29) */
+                /* Disarm wake interrupts while awake */
+                ui_touch_enable_wake_irq(false);
+                imu_enable_wake_irq(false);
+
+                /* 4. Resume SPI3 peripheral before GC9A01A panel (SLPOUT 0x11 + DISPON 0x29) */
                 ws_set_sleeping(false);
                 ble_nus_set_low_power_adv(false);
 
+                flight_log_set_stage(FL_STAGE_WAKE_SPI_ON);
+                int s_err = 0;
+                if (device_is_ready(spi3_dev)) {
+                    s_err = pm_device_action_run(spi3_dev, PM_DEVICE_ACTION_RESUME);
+                    if (s_err != 0 && s_err != -EALREADY) {
+                        LOG_ERR("[Power] SPI3 resume failed (%d)", s_err);
+                    }
+                    slot_mode_on_spi3_resumed();
+                }
+
+                flight_log_set_stage(FL_STAGE_WAKE_DISP_ON);
+                int p_err = 0;
                 if (device_is_ready(display_dev)) {
-                    int p_err = pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
+                    p_err = pm_device_action_run(display_dev, PM_DEVICE_ACTION_RESUME);
                     if (p_err != 0 && p_err != -EALREADY) {
                         LOG_ERR("[Power] Display resume failed (%d)", p_err);
                     }
                 }
 
                 /* Sync time & redraw frame buffer before turning backlight on */
+                flight_log_set_stage(FL_STAGE_WAKE_LVGL);
                 last_sec = -1;
                 watch_state_t wake_s;
                 ws_get(&wake_s);
@@ -287,22 +415,38 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 }
                 lv_obj_invalidate(lv_scr_act());
                 lv_refr_now(NULL);
+                wait_for_lvgl_flush_idle();
 
+                int b_err = 0;
                 if (device_is_ready(display_dev)) {
-                    int b_err = display_blanking_off(display_dev);
+                    b_err = display_blanking_off(display_dev);
                     if (b_err != 0) {
                         LOG_ERR("[Power] Display unblank failed (%d)", b_err);
                     }
                 }
                 uint8_t wake_bl = compute_effective_brightness(&wake_s);
                 backlight_set_pct(wake_bl);
+                /* Start glance timer right as the screen becomes visible; any later touch extends it */
+                ws_activity();
+                quick_glance = wake_is_glance;
+                glance_start_ms = ws_last_activity_ms();
+                flight_log_set_stage(FL_STAGE_WAKE_DONE);
+                if ((s_err != 0 && s_err != -EALREADY) ||
+                    (p_err != 0 && p_err != -EALREADY) || b_err != 0) {
+                    flight_log_printf("WAKE_ERR spi=%d disp_pm=%d unblank=%d", s_err, p_err, b_err);
+                }
                 LOG_INF("[Power] Wake complete (bl=%u%%)", wake_bl);
                 continue;
             }
         }
 
-        /* 30ms frame pacing (~33 FPS) when active */
-        k_msleep(30);
+        /* Dynamic frame pacing: zero-stall yield during active animations/swipes, up to 30ms idle */
+        if (next_ms == 0U) {
+            k_yield();
+        } else {
+            uint32_t sleep_ms = (next_ms > 30U) ? 30U : next_ms;
+            k_msleep(sleep_ms);
+        }
     }
 }
 K_THREAD_DEFINE(ui_thread_id, UI_STACK_SIZE, ui_thread_entry, NULL, NULL, NULL,
@@ -321,7 +465,11 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
 
     int last_tx_batt = -1;
     bool last_tx_chg = false;
-    uint32_t last_tx_steps = 0xFFFFFFFF;
+    watch_state_t boot_s;
+    ws_get(&boot_s);
+    /* Seed from NVS-restored steps so a reboot never re-transmits already-synced steps */
+    uint32_t last_tx_steps = boot_s.steps;
+    int64_t last_step_tx_ms = -300000LL;
     uint32_t keepalive_cycles = 0;
 
     while (1) {
@@ -341,14 +489,30 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
                 k_msleep(100);
             }
 
-            /* Only transmit step count when steps actually changed */
-            if (s.steps != last_tx_steps) {
-                last_tx_steps = s.steps;
-                gadgetbridge_tx_activity(s.steps);
+            /*
+             * Gadgetbridge BangleJSSampleProvider.upsertSample() overwrites any sample within
+             * +/-2 minutes (120 s) instead of adding to it, and sums distinct samples for the day.
+             * Enforce >= 5 minutes (300 s > 120 s) between "act" transmissions, send ONLY the
+             * incremental delta, and NEVER reset last_tx_steps across BLE disconnects.
+             */
+            int64_t now_ms = k_uptime_get();
+            if ((now_ms - last_step_tx_ms) >= 300000LL) {
+                uint32_t step_delta = 0U;
+                if (s.steps > last_tx_steps) {
+                    step_delta = s.steps - last_tx_steps;
+                } else if (s.steps < last_tx_steps) {
+                    /* True midnight rollover reset ws.steps to 0 */
+                    step_delta = s.steps;
+                    last_tx_steps = 0U;
+                }
+                if (step_delta > 0U && gadgetbridge_tx_activity(step_delta) == 0) {
+                    last_tx_steps = s.steps;
+                    last_step_tx_ms = now_ms;
+                }
             }
         } else {
             last_tx_batt = -1;
-            last_tx_steps = 0xFFFFFFFF;
+            /* Keep last_tx_steps and last_step_tx_ms intact across disconnects */
         }
     }
 }
@@ -382,11 +546,15 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             tick_250ms = 0;
             sleeping = ws_is_sleeping();
             if (sleeping) {
-                /* Update steps and battery once per background cycle */
+                /* Update RTC, steps, and battery once per 30s background cycle */
+                struct tm timeinfo = {0};
+                if (rtc_sync_get_time(&timeinfo) == 0) {
+                    ws_set_time(&timeinfo);
+                }
                 if (imu_is_ok()) {
                     uint16_t steps = 0;
                     if (imu_read_steps(&steps) == 0) {
-                        ws_set_steps((uint32_t)steps, true);
+                        ws_update_hw_steps(steps, true);
                     }
                 }
                 uint16_t v_mv = 0;
@@ -400,18 +568,15 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
 
         /* RTC Time & Steps: every 1s (4 ticks) when awake */
         if (tick_250ms % 4 == 0) {
-            struct tm timeinfo;
-            uint8_t cur_hour = 0;
+            struct tm timeinfo = {0};
             if (rtc_sync_get_time(&timeinfo) == 0) {
                 ws_set_time(&timeinfo);
-                cur_hour = timeinfo.tm_hour;
             }
 
             if (imu_is_ok()) {
                 uint16_t steps = 0;
                 if (imu_read_steps(&steps) == 0) {
-                    ws_record_step_increment(cur_hour, (uint32_t)steps);
-                    ws_set_steps((uint32_t)steps, true);
+                    ws_update_hw_steps(steps, true);
                 }
             }
         }
@@ -437,13 +602,10 @@ K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, 
 /* Main: System startup & deep peripheral power-down                          */
 /* -------------------------------------------------------------------------- */
 int main(void) {
+    /* Load NVS settings, configure SD vs uSonicSD pin-muxing, and start USBD before worker threads */
+    slot_mode_init();
     leds_init_off();
     suspend_unused_peripherals();
-
-    if (IS_ENABLED(CONFIG_USB_DEVICE_STACK)) {
-        /* nRF52840 USBD only activates HFXO when VBUS (5V USB) is physically attached */
-        usb_enable(NULL);
-    }
 
     /* Main thread sleeps forever; worker threads and hardware interrupts drive the watch */
     while (1) {

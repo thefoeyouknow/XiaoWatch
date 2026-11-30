@@ -1,5 +1,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/rtc.h>
+#include <zephyr/drivers/i2c.h>
 #include <zephyr/logging/log.h>
 #include "rtc_sync.h"
 
@@ -15,6 +16,13 @@ static const struct device *rtc_dev = NULL;
 
 int rtc_sync_init(void) {
     if (rtc_dev && device_is_ready(rtc_dev)) {
+        const struct device *i2c1_dev = DEVICE_DT_GET(DT_NODELABEL(i2c1));
+        if (device_is_ready(i2c1_dev)) {
+            /* Disable PCF8563 default 32.768 kHz CLKOUT (0x0D) and countdown timer (0x0E) */
+            (void)i2c_reg_write_byte(i2c1_dev, 0x51, 0x0D, 0x00);
+            (void)i2c_reg_write_byte(i2c1_dev, 0x51, 0x0E, 0x00);
+        }
+
         LOG_INF("Hardware PCF8563 RTC ready");
         struct rtc_time rtc_tm;
         int ret = rtc_get_time(rtc_dev, &rtc_tm);

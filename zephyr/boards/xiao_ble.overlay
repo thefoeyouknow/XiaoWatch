@@ -28,6 +28,9 @@
         rtc0 = &pcf8563;
         backlight = &disp_bl;
         pwm-backlight = &pwm_led0;
+        pwm-haptic = &pwm_haptic;
+        pwm-audio = &pwm_audio;
+        amp-sd = &usonic_amp_sd;
     };
 
     lsm6ds3tr-c-en {
@@ -44,6 +47,10 @@
             gpios = <&gpio1 11 GPIO_ACTIVE_HIGH>;
             label = "Display Backlight";
         };
+        usonic_amp_sd: usonic_amp_sd {
+            gpios = <&gpio0 9 GPIO_ACTIVE_HIGH>; /* NFC1 / P0.09 -> PAM8302A /SD flywire */
+            label = "uSonicSD Amp Shutdown";
+        };
     };
 
     pwmleds {
@@ -51,6 +58,14 @@
         pwm_led0: pwm_led_0 {
             pwms = <&pwm0 0 PWM_USEC(1000) PWM_POLARITY_NORMAL>;
             label = "Display Backlight PWM";
+        };
+        pwm_haptic: pwm_haptic {
+            pwms = <&pwm1 0 PWM_USEC(1000) PWM_POLARITY_NORMAL>;
+            label = "uSonicSD Haptic PWM";
+        };
+        pwm_audio: pwm_audio {
+            pwms = <&pwm2 0 PWM_USEC(500) PWM_POLARITY_NORMAL>;
+            label = "uSonicSD Audio PWM";
         };
     };
 
@@ -74,7 +89,13 @@
     };
 };
 
-/* Route PWM0 to P1.11 (D6 Display Backlight) instead of P0.17 */
+/* Enable NFC1 (P0.09) / NFC2 (P0.10) as regular GPIOs for uSonicSD AMP_SD flywire */
+&uicr {
+    nfct-pins-as-gpios;
+};
+
+/* Route PWM0 to P1.11 (D6 Display Backlight), PWM1 to P0.28 (D2 Haptic), PWM2 to P1.14 (D9 Audio),
+ * keep QSPI CSN pulled high in sleep, and omit MISO from SPI3 default pinctrl so D9 is safely shared */
 &pinctrl {
     pwm0_default: pwm0_default {
         group1 {
@@ -88,6 +109,69 @@
             bias-pull-down;
         };
     };
+    pwm1_haptic_default: pwm1_haptic_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 0, 28)>; /* D2 / P0.28 -> Q1 Haptic MOSFET Gate */
+        };
+    };
+    pwm1_haptic_sleep: pwm1_haptic_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 0, 28)>;
+            low-power-enable;
+        };
+    };
+    pwm2_audio_default: pwm2_audio_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 14)>; /* D9 / P1.14 -> PAM8302AAS Audio IN+ */
+        };
+    };
+    pwm2_audio_sleep: pwm2_audio_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 14)>;
+            low-power-enable;
+        };
+    };
+    spi3_disp_default: spi3_disp_default {
+        group1 {
+            psels = <NRF_PSEL(SPIM_SCK, 1, 13)>,
+                    <NRF_PSEL(SPIM_MOSI, 1, 15)>;
+        };
+    };
+    spi3_disp_sleep: spi3_disp_sleep {
+        group1 {
+            psels = <NRF_PSEL(SPIM_SCK, 1, 13)>,
+                    <NRF_PSEL(SPIM_MOSI, 1, 15)>;
+            low-power-enable;
+        };
+    };
+    qspi_sleep: qspi_sleep {
+        group1 {
+            psels = <NRF_PSEL(QSPI_SCK, 0, 21)>,
+                    <NRF_PSEL(QSPI_IO0, 0, 20)>,
+                    <NRF_PSEL(QSPI_IO1, 0, 24)>,
+                    <NRF_PSEL(QSPI_IO2, 0, 22)>,
+                    <NRF_PSEL(QSPI_IO3, 0, 23)>;
+            low-power-enable;
+        };
+        group2 {
+            psels = <NRF_PSEL(QSPI_CSN, 0, 25)>;
+            bias-pull-up;
+        };
+    };
+};
+
+&pwm1 {
+    status = "okay";
+    pinctrl-0 = <&pwm1_haptic_default>;
+    pinctrl-1 = <&pwm1_haptic_sleep>;
+    pinctrl-names = "default", "sleep";
+};
+
+&pwm2 {
+    status = "okay";
+    pinctrl-0 = <&pwm2_audio_default>;
+    pinctrl-1 = <&pwm2_audio_sleep>;
+    pinctrl-names = "default", "sleep";
 };
 
 /* Disable hardware UART0 so P1.11 (D6 Backlight) and P1.12 (D7 Touch INT) are free GPIOs */
@@ -121,7 +205,7 @@
 
 /* I2C0: Internal Sense IMU (P0.07 SDA, P0.27 SCL) */
 &i2c0 {
-    compatible = "nordic,nrf-twim";
+    compatible = "nordic,nrf-twi";
     status = "okay";
     pinctrl-0 = <&i2c0_default>;
     pinctrl-1 = <&i2c0_sleep>;
@@ -136,14 +220,30 @@
     };
 };
 
-/* SPI3: High-speed 32MHz EasyDMA SPIM for GC9A01A display */
+/* SPI3: High-speed 32MHz EasyDMA SPIM shared by GC9A01A display (CS0=D1) & microSD (CS1=D2).
+ * MISO (D9/P1.14) is intentionally omitted from default pinctrl and attached dynamically
+ * ONLY in SD Card mode so uSonicSD PWM2 audio owns D9 cleanly across sleep/wake cycles. */
 &spi3 {
     compatible = "nordic,nrf-spim";
     status = "okay";
-    pinctrl-0 = <&spi2_default>;
-    pinctrl-1 = <&spi2_sleep>;
+    pinctrl-0 = <&spi3_disp_default>;
+    pinctrl-1 = <&spi3_disp_sleep>;
     pinctrl-names = "default", "sleep";
-    cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>; /* D1 / P0.03 */
+    cs-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>,  /* CS0: D1 / P0.03 (GC9A01A Display) */
+               <&gpio0 28 GPIO_ACTIVE_LOW>; /* CS1: D2 / P0.28 (microSD Card CS in SD mode) */
+
+    sdhc0: sdhc@1 {
+        compatible = "zephyr,sdhc-spi-slot";
+        reg = <1>;
+        status = "okay";
+        spi-max-frequency = <8000000>;
+        power-delay-ms = <10>;
+
+        mmc {
+            compatible = "zephyr,sdmmc-disk";
+            status = "okay";
+        };
+    };
 };
 
 &spi2 {

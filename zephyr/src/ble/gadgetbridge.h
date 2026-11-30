@@ -23,7 +23,7 @@ void gadgetbridge_process_rx(const uint8_t *data, size_t len);
 
 void gadgetbridge_tx_status(int battery_pct, bool charging);
 void gadgetbridge_tx_version(void);
-void gadgetbridge_tx_activity(uint32_t steps);
+int  gadgetbridge_tx_activity(uint32_t step_delta);
 void gadgetbridge_tx_music_cmd(const char *command);
 
 #ifdef __cplusplus

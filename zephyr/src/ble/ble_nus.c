@@ -8,6 +8,7 @@
 #include "ble_nus.h"
 #include "gadgetbridge.h"
 #include "watch_state.h"
+#include "periph/flight_log.h"
 
 LOG_MODULE_REGISTER(ble_nus, LOG_LEVEL_INF);
 
@@ -87,10 +88,12 @@ static void connected(struct bt_conn *conn, uint8_t err) {
     current_conn = bt_conn_ref(conn);
     ws_set_ble(true);
     LOG_INF("BLE connected");
+    flight_log_printf("BLE connected");
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason) {
     LOG_INF("BLE disconnected (reason 0x%02x)", reason);
+    flight_log_printf("BLE disconnected (0x%02x)", reason);
     if (current_conn) {
         bt_conn_unref(current_conn);
         current_conn = NULL;

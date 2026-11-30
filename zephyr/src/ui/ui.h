@@ -23,8 +23,10 @@ void ui_refresh_notifications(void);
 void ui_refresh_activity(void);
 void ui_refresh_settings(void);
 void ui_navigate_to(lv_obj_t *target);
+bool ui_is_sliding(void);
 bool ui_is_touch_pressed(void);
 void ui_touch_flush(void);
+void ui_touch_enable_wake_irq(bool enable);
 
 #ifdef __cplusplus
 }

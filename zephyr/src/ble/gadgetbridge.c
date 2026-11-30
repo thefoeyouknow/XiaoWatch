@@ -212,10 +212,19 @@ void gadgetbridge_tx_version(void) {
                           "{\"t\":\"ver\",\"fw\":\"1.1.023\",\"hw\":\"BANGLEJS\"} \n"));
 }
 
-void gadgetbridge_tx_activity(uint32_t steps) {
+/*
+ * Gadgetbridge BangleJSDeviceSupport.handleActivity() stores each rt:0 packet
+ * as a timestamped sample and sums all samples for the day — stp MUST be the
+ * incremental delta since the previous "act" packet, NEVER the daily total.
+ */
+int gadgetbridge_tx_activity(uint32_t step_delta) {
     char buf[64];
-    gb_send(buf, snprintf(buf, sizeof(buf),
-                          "{\"t\":\"act\",\"stp\":%u,\"hrm\":0,\"rt\":0} \n", steps));
+    int len = snprintf(buf, sizeof(buf),
+                       "{\"t\":\"act\",\"stp\":%u,\"hrm\":0,\"rt\":0} \n", step_delta);
+    if (len <= 0) {
+        return -EINVAL;
+    }
+    return ble_nus_send((const uint8_t *)buf, (size_t)len);
 }
 
 void gadgetbridge_tx_music_cmd(const char *command) {

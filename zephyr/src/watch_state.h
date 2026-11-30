@@ -39,9 +39,12 @@ typedef struct {
     uint8_t brightness_pct;     /* 25, 50, 75, 100 */
     bool time_format_12h;       /* true = 12h, false = 24h */
     bool wrist_wake_en;         /* tilt to wake enabled */
+    uint8_t watch_face;         /* 0 = Pilot, 1 = Digital, 2 = Orbital */
+    uint8_t slot_mode;          /* 0 = SD Card + USB MSC, 1 = uSonicSD */
 } watch_state_t;
 
 void ws_get(watch_state_t *out);
+bool ws_get_hms(int *hour, int *min, int *sec);
 void ws_set_time(const struct tm *t);
 void ws_set_battery(uint16_t mv, uint8_t pct, bool charging);
 void ws_set_steps(uint32_t steps, bool imu_ok);
@@ -50,8 +53,14 @@ void ws_set_ble(bool connected);
 /* Goal & Hourly Step Tracking */
 uint32_t ws_get_step_goal(void);
 void ws_set_step_goal(uint32_t goal);
+void ws_update_hw_steps(uint16_t hw_steps, bool imu_ok);
 void ws_record_step_increment(uint8_t current_hour, uint32_t total_steps);
 void ws_get_hourly_steps(uint16_t out[24]);
+void ws_get_persisted_steps(uint32_t *total_steps, uint16_t hourly_out[24],
+                            int16_t *year_out, int16_t *yday_out);
+void ws_restore_persisted_steps(uint32_t total_steps, const uint16_t hourly_in[24],
+                                int16_t year, int16_t yday);
+void ws_mark_steps_saved(uint32_t saved_steps);
 
 /* Settings Controls */
 uint32_t ws_get_sleep_timeout_sec(void);
@@ -62,10 +71,21 @@ bool ws_get_time_format_12h(void);
 void ws_set_time_format_12h(bool is_12h);
 bool ws_get_wrist_wake_en(void);
 void ws_set_wrist_wake_en(bool en);
+uint8_t ws_get_watch_face(void);
+void ws_set_watch_face(uint8_t face);
+uint8_t ws_get_slot_mode(void);
+void ws_set_slot_mode(uint8_t mode);
+
+/* Boot-time restore from NVS (does not re-trigger NVS save) */
+void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
+                          uint8_t brightness_pct, uint32_t sleep_timeout_sec,
+                          bool time_format_12h, bool wrist_wake_en,
+                          uint32_t step_goal);
 
 /* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);
 void ws_activity_tagged(const char *source);
+void ws_notify_ui_wake(void);
 int64_t ws_last_activity_ms(void);
 bool ws_take_wake_request(void);
 void ws_clear_wake_state(void);
@@ -73,6 +93,21 @@ bool ws_is_sleeping(void);
 void ws_set_sleeping(bool sleeping);
 void ws_wait_for_ui_wake(k_timeout_t timeout);
 void ws_wait_for_sensor_wake(k_timeout_t timeout);
+
+typedef struct {
+    uint16_t sleep_enter_mv;
+    uint32_t last_sleep_sec;
+    uint32_t total_sleep_sec;
+    uint32_t wakes_touch;
+    uint32_t wakes_imu;
+    uint32_t wakes_ble;
+    uint32_t imu_filtered;
+} ws_power_diag_t;
+
+void ws_record_sleep_enter(uint16_t batt_mv);
+void ws_record_sleep_exit(uint32_t sleep_sec, const char *reason);
+void ws_record_imu_filtered(void);
+void ws_get_power_diag(ws_power_diag_t *out);
 
 /* Multi-Notification Management */
 void ws_post_notification(const gb_notification_t *n);

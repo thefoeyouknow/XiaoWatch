@@ -11,18 +11,23 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/logging/log.h>
+#include <stdlib.h>
 #include "imu.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 
+#define REG_FUNC_CFG_ACCESS 0x01
 #define REG_WHO_AM_I        0x0F
 #define REG_CTRL1_XL        0x10
 #define REG_CTRL2_G         0x11
 #define REG_CTRL3_C         0x12
 #define REG_CTRL6_C         0x15
+#define REG_CTRL7_G         0x16
 #define REG_CTRL10_C        0x19
+#define REG_WAKE_UP_SRC     0x1B
 #define REG_OUTX_L_XL       0x28
 #define REG_STEP_COUNTER_L  0x4B
 #define REG_TAP_CFG         0x58
@@ -30,19 +35,32 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 #define REG_WAKE_UP_DUR     0x5C
 #define REG_MD1_CFG         0x5E
 
+/* Embedded Functions Bank A registers (accessible when FUNC_CFG_ACCESS = 0x80) */
+#define FUNC_CFG_EN_BANK_A  0x80
+#define REG_PEDO_THS_MIN    0x0F  /* [7]=PEDO_FS (1=+/-4g, 62.5mg/LSB), [4:0]=THS_MIN */
+#define REG_PEDO_DEB_REG    0x14  /* [7:3]=DEB_TIME (80ms/LSB), [2:0]=DEB_STEP (0..7) */
+
 #define WHO_AM_I_VAL        0x6A
 
-#define CTRL1_XL_26HZ_2G    0x20  /* ODR 26 Hz (pedometer minimum), +/-2 g */
+#define CTRL1_XL_26HZ_4G    0x28  /* ODR 26 Hz (pedometer minimum), +/-4 g (ST AN5130 wrist pedo) */
 #define CTRL2_G_OFF         0x00  /* Gyro powered down (saves ~0.5 mA) */
 #define CTRL3_C_BDU_INC     0x44  /* Block data update + register auto-increment */
 #define CTRL3_C_SW_RESET    0x01
 #define CTRL6_C_XL_LP_MODE  0x10  /* XL_HM_MODE = 1: Accelerometer Low-Power mode (~24 uA at 26Hz) */
+#define CTRL7_G_LP_MODE     0x80  /* G_HM_MODE = 1: Gyro High-Performance disabled */
 #define CTRL10_FUNC_EN      0x04
 #define CTRL10_PEDO_RST     0x02
 #define CTRL10_PEDO_EN      0x10
 
-#define TAP_CFG_INTERRUPTS_EN 0x80 /* INTERRUPTS_ENABLE (bit 7) only; keep INACT_EN=00 so 26Hz stays active */
-#define WAKE_UP_THS_187MG     0x06 /* 6 * (2g / 64) = 187.5 mg slope threshold for wrist raise */
+/* Wrist-tuned pedometer (AN5130/AN5040): +/-4g avoids wrist-swing clipping and sets
+ * threshold above 1g gravity (19 * 62.5 mg = 1.1875 g) so gentle cart/hand-holding strides
+ * still register, while requiring 7 consecutive rhythmic steps to filter desk/arm gestures. */
+#define PEDO_THS_WRIST_4G   (0x80U | 19U)             /* 0x93: PEDO_FS=1 (+/-4g), THS_MIN=1.1875g */
+#define PEDO_DEB_WRIST      ((13U << 3) | 6U)         /* 0x6E: DEB_TIME=1040ms, DEB_STEP=6 (7 steps) */
+
+#define TAP_CFG_INTERRUPTS_EN 0x80 /* INTERRUPTS_ENABLE (bit 7) + slope filter (SLOPE_FDS=0) */
+#define WAKE_UP_DUR_1SAMPLE   0x20 /* WAKE_DUR = 1 (~38 ms at 26 Hz) for snappy wrist-lift trigger */
+#define WAKE_UP_THS_312MG     0x05 /* 5 * (4g / 64) = 312.5 mg slope threshold (catches smooth lifts) */
 #define MD1_CFG_INT1_WU       0x20 /* Route hardware Wake-Up interrupt to INT1 (P0.11) */
 
 #if DT_NODE_EXISTS(DT_NODELABEL(lsm6ds3tr_c))
@@ -55,6 +73,7 @@ static struct gpio_callback imu_int1_cb_data;
 #endif
 
 static bool imu_ok;
+static atomic_t imu_wake_pending = ATOMIC_INIT(0);
 
 #if IMU_PRESENT
 static int wr(uint8_t reg, uint8_t val) {
@@ -65,8 +84,11 @@ static void imu_int1_isr(const struct device *dev, struct gpio_callback *cb, uin
     ARG_UNUSED(dev);
     ARG_UNUSED(cb);
     ARG_UNUSED(pins);
-    if (ws_get_wrist_wake_en()) {
-        ws_activity_tagged("imu_int1_isr");
+    /* One-shot LEVEL wake IRQ: disarm immediately so a 38.5ms HIGH INT1 pulse cannot re-enter or latch PORT DETECT */
+    gpio_pin_interrupt_configure_dt(&imu_int1, GPIO_INT_DISABLE);
+    if (ws_is_sleeping() && ws_get_wrist_wake_en()) {
+        atomic_set(&imu_wake_pending, 1);
+        ws_notify_ui_wake();
     }
 }
 #endif
@@ -97,15 +119,23 @@ int imu_init(void) {
     ret  = wr(REG_CTRL3_C, CTRL3_C_BDU_INC);
     ret |= wr(REG_CTRL2_G, CTRL2_G_OFF);
     ret |= wr(REG_CTRL6_C, CTRL6_C_XL_LP_MODE);
-    ret |= wr(REG_CTRL1_XL, CTRL1_XL_26HZ_2G);
+    ret |= wr(REG_CTRL7_G, CTRL7_G_LP_MODE);
+    ret |= wr(REG_CTRL1_XL, CTRL1_XL_26HZ_4G);
+
+    /* Program wrist-tuned pedometer threshold (+/-4g, 1.3125g) & debounce (8 steps) in Bank A */
+    ret |= wr(REG_FUNC_CFG_ACCESS, FUNC_CFG_EN_BANK_A);
+    ret |= wr(REG_PEDO_THS_MIN, PEDO_THS_WRIST_4G);
+    ret |= wr(REG_PEDO_DEB_REG, PEDO_DEB_WRIST);
+    ret |= wr(REG_FUNC_CFG_ACCESS, 0x00);
+
     ret |= wr(REG_CTRL10_C, CTRL10_FUNC_EN | CTRL10_PEDO_EN | CTRL10_PEDO_RST);
     k_msleep(5);
     ret |= wr(REG_CTRL10_C, CTRL10_FUNC_EN | CTRL10_PEDO_EN);
 
     /* Configure Hardware Wrist-Wake Interrupt on INT1 (P0.11) */
     ret |= wr(REG_TAP_CFG, TAP_CFG_INTERRUPTS_EN);
-    ret |= wr(REG_WAKE_UP_DUR, 0x00);
-    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_187MG);
+    ret |= wr(REG_WAKE_UP_DUR, WAKE_UP_DUR_1SAMPLE);
+    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_312MG);
     ret |= wr(REG_MD1_CFG, MD1_CFG_INT1_WU);
 
     if (ret != 0) {
@@ -117,11 +147,12 @@ int imu_init(void) {
         gpio_pin_configure_dt(&imu_int1, GPIO_INPUT);
         gpio_init_callback(&imu_int1_cb_data, imu_int1_isr, BIT(imu_int1.pin));
         gpio_add_callback(imu_int1.port, &imu_int1_cb_data);
-        gpio_pin_interrupt_configure_dt(&imu_int1, GPIO_INT_EDGE_TO_ACTIVE);
+        gpio_pin_interrupt_configure_dt(&imu_int1, GPIO_INT_DISABLE);
     }
 
     imu_ok = true;
-    LOG_INF("LSM6DS3TR-C ready: 26Hz LP mode, pedometer + INT1 wake enabled");
+    LOG_INF("LSM6DS3TR-C ready: 26Hz +/-4g LP, wrist pedo (ths=0x%02x deb=0x%02x) + INT1 wake",
+            PEDO_THS_WRIST_4G, PEDO_DEB_WRIST);
     return 0;
 #else
     LOG_WRN("No IMU in devicetree (build for xiao_ble/nrf52840/sense)");
@@ -165,12 +196,112 @@ int imu_read_accel_mg(int16_t *x, int16_t *y, int16_t *z) {
     uint8_t buf[6];
     int ret = i2c_burst_read_dt(&imu_i2c, REG_OUTX_L_XL, buf, 6);
     if (ret != 0) return ret;
-    /* +/-2 g full scale: 0.061 mg/LSB -> raw * 61 / 1000 */
-    *x = (int16_t)(((int32_t)(int16_t)(buf[0] | (buf[1] << 8)) * 61) / 1000);
-    *y = (int16_t)(((int32_t)(int16_t)(buf[2] | (buf[3] << 8)) * 61) / 1000);
-    *z = (int16_t)(((int32_t)(int16_t)(buf[4] | (buf[5] << 8)) * 61) / 1000);
+    /* +/-4 g full scale: 0.122 mg/LSB -> raw * 122 / 1000 */
+    *x = (int16_t)(((int32_t)(int16_t)(buf[0] | (buf[1] << 8)) * 122) / 1000);
+    *y = (int16_t)(((int32_t)(int16_t)(buf[2] | (buf[3] << 8)) * 122) / 1000);
+    *z = (int16_t)(((int32_t)(int16_t)(buf[4] | (buf[5] << 8)) * 122) / 1000);
     return 0;
 #else
     return -ENODEV;
+#endif
+}
+
+void imu_enable_wake_irq(bool enable) {
+#if IMU_PRESENT
+    if (!imu_int1.port || !device_is_ready(imu_int1.port)) {
+        return;
+    }
+
+    if (!enable || !imu_ok || !ws_get_wrist_wake_en()) {
+        gpio_pin_interrupt_configure_dt(&imu_int1, GPIO_INT_DISABLE);
+        atomic_set(&imu_wake_pending, 0);
+        return;
+    }
+
+    atomic_set(&imu_wake_pending, 0);
+    uint8_t src = 0;
+    (void)i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src);
+
+    /* Wait briefly if an earlier 38.5ms INT1 pulse is still HIGH before arming LEVEL_ACTIVE */
+    for (int i = 0; i < 10; i++) {
+        if (gpio_pin_get_dt(&imu_int1) <= 0) {
+            break;
+        }
+        k_msleep(5);
+    }
+
+    gpio_pin_interrupt_configure_dt(&imu_int1, GPIO_INT_LEVEL_ACTIVE);
+#else
+    ARG_UNUSED(enable);
+#endif
+}
+
+bool imu_check_wake_gesture(void) {
+#if IMU_PRESENT
+    if (!atomic_cas(&imu_wake_pending, 1, 0)) {
+        return false;
+    }
+    if (!imu_ok || !ws_get_wrist_wake_en()) {
+        return false;
+    }
+
+    uint8_t src = 0;
+    (void)i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src);
+
+    /*
+     * Multi-point viewing-pose check (Z sign-agnostic):
+     * INT1 fires near the START of a wrist raise; a smooth lift takes 150-350 ms to finish
+     * rotating face-up. Sample at +100ms, +200ms, +300ms and wake as soon as the watch face
+     * enters a comfortable viewing angle (|az| >= 450 mg, within ~63 deg of horizontal)
+     * without being a flat motionless table bump or violent continuous swing.
+     */
+    int16_t prev_x = 0, prev_y = 0, prev_z = 0;
+    int32_t last_delta = 0;
+    bool have_prev = false;
+    bool qualified = false;
+
+    for (int step = 0; step < 3; step++) {
+        k_msleep(100);
+        int16_t ax = 0, ay = 0, az = 0;
+        if (imu_read_accel_mg(&ax, &ay, &az) != 0) {
+            break;
+        }
+        int32_t delta = have_prev
+                            ? (abs(ax - prev_x) + abs(ay - prev_y) + abs(az - prev_z))
+                            : 0;
+        bool in_viewing_pose = (abs(az) >= 450);
+        bool flat_table_bump = (have_prev && abs(ax) < 150 && abs(ay) < 150 &&
+                                abs(az) > 850 && delta < 120);
+        bool violent_swing   = (have_prev && delta > 1200);
+
+        if (in_viewing_pose && !flat_table_bump && !violent_swing) {
+            /* On sample 0 (+100ms), verify it's not a motionless flat table before waking */
+            if (step == 0 && abs(ax) < 150 && abs(ay) < 150 && abs(az) > 850) {
+                prev_x = ax; prev_y = ay; prev_z = az; have_prev = true;
+                continue;
+            }
+            prev_x = ax; prev_y = ay; prev_z = az; last_delta = delta;
+            qualified = true;
+            break;
+        }
+        prev_x = ax;
+        prev_y = ay;
+        prev_z = az;
+        last_delta = delta;
+        have_prev = true;
+    }
+
+    if (!qualified) {
+        ws_record_imu_filtered();
+        if (ws_is_sleeping()) {
+            imu_enable_wake_irq(true);
+        }
+        return false;
+    }
+
+    LOG_INF("[IMU] Wake qualified (x=%d y=%d z=%d d=%d)", prev_x, prev_y, prev_z, last_delta);
+    return true;
+#else
+    return false;
 #endif
 }

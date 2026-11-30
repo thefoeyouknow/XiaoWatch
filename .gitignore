@@ -29,3 +29,4 @@ zephyr/build/
 app/build/
 build_zephyr/
 .west/
+*.uf2
