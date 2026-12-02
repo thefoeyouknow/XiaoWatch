@@ -35,6 +35,55 @@ int battery_init(void) {
     return 0;
 }
 
+/*
+ * 21-point resting 1S LiPo (3.7V LiCoO2 pouch cell) OCV-to-SoC lookup table
+ * at exact 5% SoC intervals (0%, 5%, 10%, ..., 95%, 100%).
+ * Calibrated for low-current (~0.01C-0.05C) resting wearable discharge.
+ */
+static const uint16_t lipo_ocv_mv[21] = {
+    3270, /*   0% */
+    3610, /*   5% */
+    3690, /*  10% */
+    3710, /*  15% */
+    3730, /*  20% */
+    3750, /*  25% */
+    3770, /*  30% */
+    3790, /*  35% */
+    3800, /*  40% */
+    3820, /*  45% */
+    3840, /*  50% */
+    3850, /*  55% */
+    3870, /*  60% */
+    3910, /*  65% */
+    3950, /*  70% */
+    3980, /*  75% */
+    4020, /*  80% */
+    4080, /*  85% */
+    4110, /*  90% */
+    4150, /*  95% */
+    4200, /* 100% */
+};
+
+uint16_t battery_mv_to_soc_x10(uint16_t batt_mv) {
+    if (batt_mv >= lipo_ocv_mv[20]) {
+        return 1000U;
+    }
+    if (batt_mv <= lipo_ocv_mv[0]) {
+        return 0U;
+    }
+
+    for (uint8_t i = 0U; i < 20U; i++) {
+        uint16_t lo = lipo_ocv_mv[i];
+        uint16_t hi = lipo_ocv_mv[i + 1U];
+        if (batt_mv <= hi) {
+            uint32_t span = (uint32_t)(hi - lo);
+            uint32_t frac = (span > 0U) ? (((uint32_t)(batt_mv - lo) * 50U) / span) : 0U;
+            return (uint16_t)((uint32_t)i * 50U + frac);
+        }
+    }
+    return 1000U;
+}
+
 int battery_read(uint16_t *voltage_mv, uint8_t *soc_pct) {
     if (!adc_is_ready_dt(&batt_channel)) {
         return -ENODEV;
@@ -69,14 +118,9 @@ int battery_read(uint16_t *voltage_mv, uint8_t *soc_pct) {
 
     *voltage_mv = (uint16_t)batt_mv;
 
-    /* Calculate LiPo State of Charge (SoC) % */
-    if (batt_mv >= 4200) {
-        *soc_pct = 100;
-    } else if (batt_mv <= 3300) {
-        *soc_pct = 0;
-    } else {
-        *soc_pct = (uint8_t)(((batt_mv - 3300) * 100) / 900);
-    }
+    /* Piecewise-linear 21-point (5% SoC) resting LiPo OCV curve */
+    uint16_t soc_x10 = battery_mv_to_soc_x10((uint16_t)batt_mv);
+    *soc_pct = (uint8_t)((soc_x10 + 5U) / 10U);
 
     return 0;
 }

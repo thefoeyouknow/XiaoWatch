@@ -406,25 +406,39 @@ void ws_get_power_diag(ws_power_diag_t *out) {
 void ws_post_notification(const gb_notification_t *n) {
     k_mutex_lock(&ws_lock, K_FOREVER);
 
-    if (notif_count < MAX_STORED_NOTIFS) {
-        notif_items[notif_count] = *n;
-        notif_count++;
-    } else {
-        /* Shift older notifications left */
-        for (int i = 0; i < MAX_STORED_NOTIFS - 1; i++) {
-            notif_items[i] = notif_items[i + 1];
+    /* Deduplicate by non-zero Gadgetbridge notification ID (update in place) */
+    bool updated = false;
+    if (n->id != 0U) {
+        for (int i = 0; i < notif_count; i++) {
+            if (notif_items[i].id == n->id) {
+                notif_items[i] = *n;
+                updated = true;
+                break;
+            }
         }
-        notif_items[MAX_STORED_NOTIFS - 1] = *n;
+    }
+
+    if (!updated) {
+        if (notif_count < MAX_STORED_NOTIFS) {
+            notif_items[notif_count] = *n;
+            notif_count++;
+        } else {
+            /* Shift older notifications left */
+            for (int i = 0; i < MAX_STORED_NOTIFS - 1; i++) {
+                notif_items[i] = notif_items[i + 1];
+            }
+            notif_items[MAX_STORED_NOTIFS - 1] = *n;
+        }
     }
 
     k_mutex_unlock(&ws_lock);
 
-    /* Post to queue for waking UI if sleeping */
-    if (k_msgq_put(&notif_q, n, K_NO_WAIT) != 0) {
-        gb_notification_t discard;
-        k_msgq_get(&notif_q, &discard, K_NO_WAIT);
-        k_msgq_put(&notif_q, n, K_NO_WAIT);
+    /* Post to queue for waking UI if sleeping (replace any unconsumed popup so only latest shows) */
+    gb_notification_t discard;
+    while (k_msgq_get(&notif_q, &discard, K_NO_WAIT) == 0) {
+        /* Drain stale queued popup so rapid bursts never flash stacked popups */
     }
+    (void)k_msgq_put(&notif_q, n, K_NO_WAIT);
 
     ws_activity();
 }

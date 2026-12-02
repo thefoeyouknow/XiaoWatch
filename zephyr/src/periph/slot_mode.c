@@ -21,6 +21,7 @@
 #include "usonic.h"
 #include "flight_log.h"
 #include "health_log.h"
+#include "power_track.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(slot_mode, LOG_LEVEL_INF);
@@ -137,6 +138,8 @@ static xw_persisted_steps_t loaded_steps;
 static bool steps_loaded = false;
 static health_nvs_blob_t health_nvs_scratch;
 static bool health_loaded = false;
+static power_nvs_blob_t power_nvs_scratch;
+static bool power_loaded = false;
 static K_MUTEX_DEFINE(nvs_health_lock);
 static bool nvs_ready = false;
 
@@ -181,6 +184,9 @@ static K_WORK_DELAYABLE_DEFINE(cfg_save_work, cfg_save_work_fn);
 static void steps_save_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(steps_save_work, steps_save_work_fn);
 
+static void power_save_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(power_save_work, power_save_work_fn);
+
 static void reboot_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_fn);
 
@@ -211,6 +217,15 @@ static int xw_settings_set(const char *name, size_t len,
             return 0;
         }
         memset(&health_nvs_scratch, 0, sizeof(health_nvs_scratch));
+    } else if (strcmp(name, "batt") == 0 && len == sizeof(power_nvs_blob_t)) {
+        ssize_t rc = read_cb(cb_arg, &power_nvs_scratch, sizeof(power_nvs_scratch));
+        if (rc == (ssize_t)sizeof(power_nvs_scratch) &&
+            power_nvs_scratch.magic == XW_POWER_MAGIC &&
+            power_nvs_scratch.version == XW_POWER_VER) {
+            power_loaded = true;
+            return 0;
+        }
+        memset(&power_nvs_scratch, 0, sizeof(power_nvs_scratch));
     } else if (strcmp(name, "steps") == 0 && len == sizeof(xw_persisted_steps_t)) {
         xw_persisted_steps_t tmp;
         ssize_t rc = read_cb(cb_arg, &tmp, sizeof(tmp));
@@ -307,6 +322,38 @@ void slot_mode_schedule_steps_save(void) {
         return;
     }
     k_work_reschedule(&steps_save_work, K_SECONDS(30));
+}
+
+void slot_mode_save_power_now(void) {
+    if (!nvs_ready) {
+        return;
+    }
+
+    k_mutex_lock(&nvs_health_lock, K_FOREVER);
+    power_track_export_nvs(&power_nvs_scratch);
+    int err = settings_save_one("xw/batt", &power_nvs_scratch, sizeof(power_nvs_scratch));
+    k_mutex_unlock(&nvs_health_lock);
+
+    if (err == 0) {
+        LOG_INF("[NVS] Saved power tracker (head=%u, rested=%u.%u%%)",
+                power_nvs_scratch.head,
+                power_nvs_scratch.rested_soc_x10 / 10U,
+                power_nvs_scratch.rested_soc_x10 % 10U);
+    } else {
+        LOG_ERR("[NVS] Failed to save power tracker (%d)", err);
+    }
+}
+
+static void power_save_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    slot_mode_save_power_now();
+}
+
+void slot_mode_schedule_power_save(void) {
+    if (!nvs_ready) {
+        return;
+    }
+    k_work_reschedule(&power_save_work, K_SECONDS(15));
 }
 
 /* ============================================================================
@@ -643,6 +690,14 @@ int slot_mode_init(void) {
                           loaded_steps.total_steps, loaded_steps.year, loaded_steps.yday);
     }
 
+    if (power_loaded) {
+        power_track_restore_nvs(&power_nvs_scratch);
+        LOG_INF("[NVS] Restored 5d power tracker (head=%u, rested=%u.%u%%)",
+                power_nvs_scratch.head,
+                power_nvs_scratch.rested_soc_x10 / 10U,
+                power_nvs_scratch.rested_soc_x10 % 10U);
+    }
+
     /* 2. Apply mode-specific GPIO / PWM / SPI3 hardware ownership */
     if (active_mode == SLOT_MODE_SD_CARD) {
         /* Release PWM1 (D2) and PWM2 (D9) so SPI3 & SD_CS have exclusive control */
@@ -712,10 +767,12 @@ void slot_mode_request_switch(slot_mode_t new_mode) {
 
     k_work_cancel_delayable(&cfg_save_work);
     k_work_cancel_delayable(&steps_save_work);
+    k_work_cancel_delayable(&power_save_work);
     usonic_stop_all();
     ws_set_slot_mode(new_mode);
     save_cfg_now(new_mode);
     slot_mode_save_steps_now();
+    slot_mode_save_power_now();
 
     /* Give LVGL 250 ms to render the "Rebooting..." overlay before cold reset */
     k_work_reschedule(&reboot_work, K_MSEC(250));
@@ -725,6 +782,7 @@ static void dfu_reboot_work_fn(struct k_work *work) {
     ARG_UNUSED(work);
 
     slot_mode_save_steps_now();
+    slot_mode_save_power_now();
 
     k_mutex_lock(&usb_lock, K_FOREVER);
     if (usb_enabled) {

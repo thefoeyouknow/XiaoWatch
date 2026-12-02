@@ -52,6 +52,10 @@ void slot_mode_schedule_steps_save(void);
 /* Synchronously persist today's steps to NVS immediately (e.g. before reboot/DFU). */
 void slot_mode_save_steps_now(void);
 
+/* Schedule / flush NVS write of the 5-day rolling power/uptime tracker ("xw/batt"). */
+void slot_mode_schedule_power_save(void);
+void slot_mode_save_power_now(void);
+
 /*
  * Persist new slot mode immediately to NVS, cleanly shut down USB, and reboot (~250 ms)
  * so GPIO/SPI/PWM muxing and Windows USB descriptors re-enumerate cleanly.

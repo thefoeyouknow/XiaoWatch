@@ -22,6 +22,7 @@
 #include "periph/usonic.h"
 #include "periph/flight_log.h"
 #include "periph/health_log.h"
+#include "periph/power_track.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -573,7 +574,12 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                 uint16_t v_mv = 0;
                 uint8_t soc = 0;
                 if (battery_read(&v_mv, &soc) == 0) {
-                    ws_set_battery(v_mv, soc, battery_is_charging());
+                    bool chg = battery_is_charging();
+                    ws_set_battery(v_mv, soc, chg);
+                    if (power_track_on_sample(&timeinfo, v_mv, chg,
+                                              slot_mode_usb_vbus_active(), true)) {
+                        slot_mode_schedule_power_save();
+                    }
                 }
                 continue;
             }
@@ -601,6 +607,12 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             if (battery_read(&v_mv, &soc) == 0) {
                 bool charging = battery_is_charging();
                 ws_set_battery(v_mv, soc, charging);
+                struct tm now_tm = {0};
+                (void)rtc_sync_get_time(&now_tm);
+                if (power_track_on_sample(&now_tm, v_mv, charging,
+                                          slot_mode_usb_vbus_active(), false)) {
+                    slot_mode_schedule_power_save();
+                }
             }
         }
 
