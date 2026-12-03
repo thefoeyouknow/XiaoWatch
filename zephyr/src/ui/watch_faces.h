@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <lvgl.h>
+#include "watch_state.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,7 @@ void wf_update_date(int year, int mon, int day, int wday);
 void wf_update_battery(int pct, bool charging);
 void wf_update_steps(uint32_t steps, uint32_t goal);
 void wf_update_ble(bool connected);
+void wf_update_weather(const ws_weather_t *w, bool metric);
 void wf_refresh_format(void);
 void wf_set_sliding(bool sliding);
 

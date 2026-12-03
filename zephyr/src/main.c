@@ -23,6 +23,7 @@
 #include "periph/flight_log.h"
 #include "periph/health_log.h"
 #include "periph/power_track.h"
+#include "periph/alarms.h"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
@@ -194,6 +195,13 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     uint32_t last_steps = 0xFFFFFFFF;
     uint32_t last_goal = 0;
     bool last_ble = false;
+    uint32_t last_notif_gen = ws_notif_get_gen();
+    uint32_t last_wx_gen = ws_weather_get_gen();
+    uint32_t last_med_gen = ws_media_get_gen();
+    uint32_t last_call_gen = ws_call_get_gen();
+    uint32_t last_alm_gen = alarms_get_gen();
+    int64_t last_alm_pulse_ms = 0;
+    int64_t last_call_pulse_ms = 0;
 
     while (1) {
         flight_log_wdt_feed();
@@ -207,7 +215,56 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         if (ws_get_notification(&n)) {
             ui_show_notification(n.sender, n.title, n.body);
             ui_refresh_notifications();
+            last_notif_gen = ws_notif_get_gen();
             usonic_play_pattern(USONIC_PAT_NOTIF);
+        }
+
+        /* Sync phone-side notification updates/removals (notify~ / notify-) */
+        uint32_t cur_ng = ws_notif_get_gen();
+        if (cur_ng != last_notif_gen) {
+            last_notif_gen = cur_ng;
+            ui_refresh_notifications();
+        }
+
+        /* Sync incoming/ended phone calls immediately (even over watch face) */
+        uint32_t cur_cg = ws_call_get_gen();
+        if (cur_cg != last_call_gen) {
+            last_call_gen = cur_cg;
+            ui_refresh_call();
+            ws_call_t c_chk;
+            ws_get_call(&c_chk);
+            if (c_chk.active && c_chk.incoming) {
+                usonic_play_pattern(USONIC_PAT_CALL);
+                last_call_pulse_ms = k_uptime_get();
+            } else {
+                usonic_stop_all();
+            }
+        }
+
+        /* Sync alarms / ringing modal immediately */
+        uint32_t cur_ag = alarms_get_gen();
+        if (cur_ag != last_alm_gen) {
+            last_alm_gen = cur_ag;
+            ui_refresh_alarm();
+            if (alarms_is_ringing()) {
+                usonic_play_pattern(USONIC_PAT_ALARM);
+                last_alm_pulse_ms = k_uptime_get();
+            }
+        }
+
+        /* Repeat haptic/audio cadence while alarm or incoming call is actively ringing */
+        bool alm_ring = alarms_is_ringing();
+        ws_call_t cur_call;
+        ws_get_call(&cur_call);
+        bool call_ring = cur_call.active && cur_call.incoming;
+
+        int64_t now_ui_ms = k_uptime_get();
+        if (alm_ring && (now_ui_ms - last_alm_pulse_ms) >= 1600LL) {
+            last_alm_pulse_ms = now_ui_ms;
+            usonic_play_pattern(USONIC_PAT_ALARM);
+        } else if (!alm_ring && call_ring && (now_ui_ms - last_call_pulse_ms) >= 2200LL) {
+            last_call_pulse_ms = now_ui_ms;
+            usonic_play_pattern(USONIC_PAT_CALL);
         }
 
         /* Update UI from shared state (skip mid-swipe so 1Hz ticks never stall a panel slide) */
@@ -216,6 +273,18 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
         if (!ui_is_sliding()) {
             backlight_set_pct(compute_effective_brightness(&s));
+
+            uint32_t cur_wg = ws_weather_get_gen();
+            if (cur_wg != last_wx_gen) {
+                last_wx_gen = cur_wg;
+                ui_refresh_weather();
+            }
+
+            uint32_t cur_mg = ws_media_get_gen();
+            if (cur_mg != last_med_gen) {
+                last_med_gen = cur_mg;
+                ui_refresh_media();
+            }
 
             if (s.time_valid && s.time.tm_sec != last_sec) {
                 last_sec = s.time.tm_sec;
@@ -248,9 +317,9 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
         uint32_t next_ms = lv_timer_handler();
 
-        /* Check Sleep Inactivity (configurable timeout; 6s quick-glance on IMU/BLE wakes until touched) */
+        /* Check Sleep Inactivity (configurable timeout; suppressed while alarm or call is ringing) */
         uint32_t timeout_sec = s.sleep_timeout_sec;
-        if (timeout_sec > 0) {
+        if (timeout_sec > 0 && !alm_ring && !call_ring) {
             int64_t last_act = ws_last_activity_ms();
             if (quick_glance && last_act > glance_start_ms) {
                 quick_glance = false;
@@ -415,6 +484,12 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                                        wake_s.time.tm_mday, wake_s.time.tm_wday);
                     }
                 }
+                if (alarms_is_ringing()) {
+                    last_alm_gen = alarms_get_gen();
+                    ui_refresh_alarm();
+                    usonic_play_pattern(USONIC_PAT_ALARM);
+                    last_alm_pulse_ms = k_uptime_get();
+                }
                 lv_obj_invalidate(lv_scr_act());
                 lv_refr_now(NULL);
                 wait_for_lvgl_flush_idle();
@@ -564,6 +639,9 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                 struct tm timeinfo = {0};
                 if (rtc_sync_get_time(&timeinfo) == 0) {
                     ws_set_time(&timeinfo);
+                    (void)alarms_check_tick(&timeinfo);
+                } else {
+                    (void)alarms_check_tick(NULL);
                 }
                 if (imu_is_ok()) {
                     uint16_t steps = 0;
@@ -590,6 +668,9 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             struct tm timeinfo = {0};
             if (rtc_sync_get_time(&timeinfo) == 0) {
                 ws_set_time(&timeinfo);
+                (void)alarms_check_tick(&timeinfo);
+            } else {
+                (void)alarms_check_tick(NULL);
             }
 
             if (imu_is_ok()) {

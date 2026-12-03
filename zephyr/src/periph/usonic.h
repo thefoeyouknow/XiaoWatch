@@ -19,10 +19,19 @@ extern "C" {
 #endif
 
 typedef enum {
-    USONIC_PAT_CLICK = 0, /* Short 35 ms haptic tap (silent) */
-    USONIC_PAT_NOTIF,     /* Double haptic + gentle two-tone chime */
-    USONIC_PAT_TEST,      /* 3-note arpeggio + synced haptic pulses (hardware test) */
-    USONIC_PAT_ALARM,     /* Escalating chime + strong haptic cadence (Phase 2 ready) */
+    USONIC_ALERT_BOTH   = 0, /* Haptic + PAM8302AAS audio chime (default) */
+    USONIC_ALERT_HAPTIC = 1, /* Vibrate only (AMP_SD stays LOW, <1 uA) */
+    USONIC_ALERT_SILENT = 2, /* Visual only (all non-test patterns muted) */
+} usonic_alert_mode_t;
+
+typedef enum {
+    USONIC_PAT_CLICK = 0,  /* Short 30 ms haptic tap (silent) */
+    USONIC_PAT_NOTIF,      /* Double haptic + gentle two-tone chime */
+    USONIC_PAT_CALL,       /* Urgent twin-pulse incoming call cadence */
+    USONIC_PAT_ALARM,      /* Escalating chime + strong haptic cadence */
+    USONIC_PAT_FIND,       /* Crisp 3-pulse burst for Find My Watch */
+    USONIC_PAT_TEST,       /* 3-note arpeggio + synced haptic (bypasses mute) */
+    USONIC_PAT_TEST_VIBE,  /* 3-step ramped haptic test (silent, bypasses mute) */
 } usonic_pattern_t;
 
 /* Initialize uSonicSD GPIOs/PWMs (call ONLY in SLOT_MODE_USONIC_SD). */
@@ -30,6 +39,10 @@ int usonic_init(void);
 
 /* True when uSonicSD hardware is active in this boot session. */
 bool usonic_is_enabled(void);
+
+/* Configure runtime alert mode (Both / Haptic-only / Silent). */
+void usonic_set_alert_mode(usonic_alert_mode_t mode);
+usonic_alert_mode_t usonic_get_alert_mode(void);
 
 /* Play a preset non-blocking haptic/audio pattern. */
 void usonic_play_pattern(usonic_pattern_t pat);

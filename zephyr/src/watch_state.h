@@ -41,6 +41,7 @@ typedef struct {
     bool wrist_wake_en;         /* tilt to wake enabled */
     uint8_t watch_face;         /* 0 = Pilot, 1 = Digital, 2 = Orbital */
     uint8_t slot_mode;          /* 0 = SD Card + USB MSC, 1 = uSonicSD */
+    uint8_t alert_mode;         /* 0 = Haptic+Audio, 1 = Haptic Only, 2 = Silent */
 } watch_state_t;
 
 void ws_get(watch_state_t *out);
@@ -75,12 +76,14 @@ uint8_t ws_get_watch_face(void);
 void ws_set_watch_face(uint8_t face);
 uint8_t ws_get_slot_mode(void);
 void ws_set_slot_mode(uint8_t mode);
+uint8_t ws_get_alert_mode(void);
+void ws_set_alert_mode(uint8_t mode);
 
 /* Boot-time restore from NVS (does not re-trigger NVS save) */
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
                           uint8_t brightness_pct, uint32_t sleep_timeout_sec,
                           bool time_format_12h, bool wrist_wake_en,
-                          uint32_t step_goal);
+                          uint32_t step_goal, uint8_t alert_mode);
 
 /* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);
@@ -116,6 +119,52 @@ uint8_t ws_notif_count(void);
 bool ws_notif_get_at(uint8_t idx, gb_notification_t *out);
 void ws_notif_dismiss_at(uint8_t idx);
 void ws_notif_clear_all(void);
+void ws_notif_update_by_id(uint32_t id, const char *title, const char *body);
+bool ws_notif_remove_by_id(uint32_t id);
+uint32_t ws_notif_get_gen(void);
+
+/* Gadgetbridge Weather State (stored in Kelvin; displayed Imperial default or Metric) */
+typedef struct {
+    bool     valid;
+    int16_t  temp_k;      /* Current temp in Kelvin (e.g. 295 = 72 F / 22 C) */
+    int16_t  hi_k;        /* Daily high in Kelvin */
+    int16_t  lo_k;        /* Daily low in Kelvin */
+    uint8_t  hum;         /* Relative humidity 0..100% */
+    uint8_t  rain;        /* Precip probability / mm */
+    uint16_t wind_kph;    /* Wind speed in km/h (converted to mph when Imperial) */
+    uint16_t code;        /* OpenWeather condition code (200..804) */
+    char     cond[28];    /* Short condition description */
+    char     loc[24];     /* City / location name */
+} ws_weather_t;
+
+void ws_set_weather(const ws_weather_t *w);
+void ws_get_weather(ws_weather_t *out);
+uint32_t ws_weather_get_gen(void);
+
+/* Gadgetbridge Media State */
+typedef struct {
+    bool valid;
+    bool playing;
+    char track[40];
+    char artist[36];
+} ws_media_t;
+
+void ws_set_media_info(const char *artist, const char *track);
+void ws_set_media_playing(bool playing);
+void ws_get_media(ws_media_t *out);
+uint32_t ws_media_get_gen(void);
+
+/* Gadgetbridge Incoming Call State */
+typedef struct {
+    bool active;
+    bool incoming;
+    char name[36];
+    char number[24];
+} ws_call_t;
+
+void ws_set_call(bool active, bool incoming, const char *name, const char *number);
+void ws_get_call(ws_call_t *out);
+uint32_t ws_call_get_gen(void);
 
 #ifdef __cplusplus
 }

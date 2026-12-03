@@ -22,6 +22,10 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
 void ui_refresh_notifications(void);
 void ui_refresh_activity(void);
 void ui_refresh_settings(void);
+void ui_refresh_weather(void);
+void ui_refresh_media(void);
+void ui_refresh_call(void);
+void ui_refresh_alarm(void);
 void ui_navigate_to(lv_obj_t *target);
 bool ui_is_sliding(void);
 bool ui_is_touch_pressed(void);

@@ -24,7 +24,7 @@ typedef struct {
 } usonic_step_t;
 
 static const usonic_step_t pat_click[] = {
-    { 0, 85, 35 },
+    { 0, 75, 30 },
 };
 
 static const usonic_step_t pat_notif[] = {
@@ -33,12 +33,38 @@ static const usonic_step_t pat_notif[] = {
     { 1319, 80, 110 },
 };
 
+static const usonic_step_t pat_call[] = {
+    { 1568, 95, 160 }, /* G6 */
+    { 0,    0,  80  },
+    { 1976, 95, 160 }, /* B6 */
+    { 0,    0,  120 },
+    { 1568, 95, 160 }, /* G6 */
+    { 0,    0,  80  },
+    { 1976, 95, 180 }, /* B6 */
+};
+
+static const usonic_step_t pat_find[] = {
+    { 1760, 100, 110 }, /* A6 */
+    { 0,    0,   60  },
+    { 2093, 100, 110 }, /* C7 */
+    { 0,    0,   60  },
+    { 2637, 100, 160 }, /* E7 */
+};
+
 static const usonic_step_t pat_test[] = {
     { 1047, 75, 110 }, /* C6 */
     { 0,    0,  40  },
     { 1319, 0,  110 }, /* E6 */
     { 0,    0,  40  },
     { 1568, 90, 160 }, /* G6 */
+};
+
+static const usonic_step_t pat_test_vibe[] = {
+    { 0, 50,  80 },
+    { 0, 0,   60 },
+    { 0, 75,  90 },
+    { 0, 0,   60 },
+    { 0, 100, 120 },
 };
 
 static const usonic_step_t pat_alarm[] = {
@@ -54,6 +80,8 @@ static const usonic_step_t pat_alarm[] = {
 static K_MUTEX_DEFINE(usonic_lock);
 static bool usonic_enabled = false;
 static bool amp_powered = false;
+static usonic_alert_mode_t g_alert_mode = USONIC_ALERT_BOTH;
+static bool cur_allow_audio = true;
 
 static const usonic_step_t *cur_seq = NULL;
 static size_t cur_len = 0;
@@ -129,30 +157,40 @@ static void usonic_work_fn(struct k_work *work) {
 
     const usonic_step_t step = cur_seq[cur_idx++];
     hw_set_haptic(step.haptic_pct);
-    hw_set_audio(step.freq_hz);
+    hw_set_audio(cur_allow_audio ? step.freq_hz : 0U);
 
     uint16_t dur = step.duration_ms > 0 ? step.duration_ms : 10;
     k_work_reschedule(&usonic_work, K_MSEC(dur));
     k_mutex_unlock(&usonic_lock);
 }
 
-static void start_sequence(const usonic_step_t *seq, size_t len) {
+static void start_sequence(const usonic_step_t *seq, size_t len, bool force_unmuted) {
     if (!usonic_enabled || seq == NULL || len == 0) {
         return;
     }
 
+    k_mutex_lock(&usonic_lock, K_FOREVER);
+    usonic_alert_mode_t mode = g_alert_mode;
+    if (!force_unmuted && mode == USONIC_ALERT_SILENT) {
+        k_mutex_unlock(&usonic_lock);
+        return;
+    }
+
+    bool allow_audio = force_unmuted || (mode == USONIC_ALERT_BOTH);
     bool needs_amp = false;
-    for (size_t i = 0; i < len; i++) {
-        if (seq[i].freq_hz > 0) {
-            needs_amp = true;
-            break;
+    if (allow_audio) {
+        for (size_t i = 0; i < len; i++) {
+            if (seq[i].freq_hz > 0) {
+                needs_amp = true;
+                break;
+            }
         }
     }
 
-    k_mutex_lock(&usonic_lock, K_FOREVER);
     cur_seq = seq;
     cur_len = len;
     cur_idx = 0;
+    cur_allow_audio = allow_audio;
 
     if (needs_amp && !amp_powered) {
         hw_set_audio(0);
@@ -197,22 +235,47 @@ bool usonic_is_enabled(void) {
     return usonic_enabled;
 }
 
+void usonic_set_alert_mode(usonic_alert_mode_t mode) {
+    if (mode > USONIC_ALERT_SILENT) {
+        mode = USONIC_ALERT_BOTH;
+    }
+    k_mutex_lock(&usonic_lock, K_FOREVER);
+    g_alert_mode = mode;
+    k_mutex_unlock(&usonic_lock);
+}
+
+usonic_alert_mode_t usonic_get_alert_mode(void) {
+    k_mutex_lock(&usonic_lock, K_FOREVER);
+    usonic_alert_mode_t m = g_alert_mode;
+    k_mutex_unlock(&usonic_lock);
+    return m;
+}
+
 void usonic_play_pattern(usonic_pattern_t pat) {
     if (!usonic_enabled) {
         return;
     }
     switch (pat) {
     case USONIC_PAT_CLICK:
-        start_sequence(pat_click, ARRAY_SIZE(pat_click));
+        start_sequence(pat_click, ARRAY_SIZE(pat_click), false);
         break;
     case USONIC_PAT_NOTIF:
-        start_sequence(pat_notif, ARRAY_SIZE(pat_notif));
+        start_sequence(pat_notif, ARRAY_SIZE(pat_notif), false);
         break;
-    case USONIC_PAT_TEST:
-        start_sequence(pat_test, ARRAY_SIZE(pat_test));
+    case USONIC_PAT_CALL:
+        start_sequence(pat_call, ARRAY_SIZE(pat_call), false);
         break;
     case USONIC_PAT_ALARM:
-        start_sequence(pat_alarm, ARRAY_SIZE(pat_alarm));
+        start_sequence(pat_alarm, ARRAY_SIZE(pat_alarm), false);
+        break;
+    case USONIC_PAT_FIND:
+        start_sequence(pat_find, ARRAY_SIZE(pat_find), false);
+        break;
+    case USONIC_PAT_TEST:
+        start_sequence(pat_test, ARRAY_SIZE(pat_test), true);
+        break;
+    case USONIC_PAT_TEST_VIBE:
+        start_sequence(pat_test_vibe, ARRAY_SIZE(pat_test_vibe), true);
         break;
     default:
         break;
@@ -228,7 +291,7 @@ void usonic_haptic_pulse(uint16_t duration_ms, uint8_t strength_pct) {
     single_step_buf[0].haptic_pct = strength_pct;
     single_step_buf[0].duration_ms = duration_ms;
     k_mutex_unlock(&usonic_lock);
-    start_sequence(single_step_buf, 1);
+    start_sequence(single_step_buf, 1, false);
 }
 
 void usonic_stop_all(void) {

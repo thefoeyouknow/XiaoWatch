@@ -17,12 +17,12 @@ Hardware target: Seeed XIAO nRF52840 Sense + Seeed 1.28" Round Display (`GC9A01A
 
 ---
 
-## Phase 2 — Alarms *(Deferred until `µSonicSD` PCB arrives)*
-- [ ] 3 configurable alarms persisted in NVS (`hour`, `minute`, `enabled`, `daily/once`)
-- [ ] On-watch Alarm Manager UI (accessible from Quick Controls)
-- [ ] Deep-sleep RTC wake on alarm minute match
-- [ ] Full-screen **Snooze (+5 min) / Dismiss** modal
-- [ ] Escalating `µSonicSD` chime + haptic (`USONIC_PAT_ALARM`) with pulsing visual fallback in `SD + USB` mode
+## Phase 2 — Alarms & Haptics *(Firmware Complete; Ready for `µSonicSD` PCB Bring-Up)*
+- [x] 3 configurable alarms persisted in NVS (`xw/alm`: `hour`, `minute`, `enabled`, `daily/once`)
+- [x] On-watch Alarm Manager applet in ZeppOS App Launcher (instant ON/OFF switches + inline `HH:MM` editor + live `Test` ring preview)
+- [x] Deep-sleep RTC wake on alarm minute match (reuses existing 30 s sensor sleep tick, zero extra sleep power) + 60 s unattended auto-timeout
+- [x] Full-screen **Snooze (+5 min) / Dismiss** modal with pulsing concentric coral/amber ring (visual fallback in `SD + USB` mode)
+- [x] Expanded `µSonicSD` haptic + audio engine (`USONIC_PAT_ALARM`, `USONIC_PAT_CALL`, `USONIC_PAT_FIND`, `USONIC_PAT_CLICK`, `USONIC_PAT_TEST_VIBE`), NVS-persisted Alert Mode (`Both` / `Vibe` / `Mute`), and independent **Vibe** & **Chime** bench-test buttons in Slot & Haptics applet
 
 ---
 

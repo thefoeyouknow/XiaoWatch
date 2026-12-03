@@ -34,4 +34,5 @@ target_sources(app PRIVATE
     src/periph/flight_log.c
     src/periph/health_log.c
     src/periph/power_track.c
+    src/periph/alarms.c
 )

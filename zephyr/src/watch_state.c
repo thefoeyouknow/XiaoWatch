@@ -37,6 +37,15 @@ K_MSGQ_DEFINE(notif_q, sizeof(gb_notification_t), 2, 4);
 /* Notification persistent storage for horizontal paging */
 static gb_notification_t notif_items[MAX_STORED_NOTIFS];
 static uint8_t notif_count = 0;
+static atomic_t notif_gen = ATOMIC_INIT(0);
+
+/* Gadgetbridge Weather / Media / Call shared states */
+static ws_weather_t ws_weather;
+static atomic_t weather_gen = ATOMIC_INIT(0);
+static ws_media_t ws_media;
+static atomic_t media_gen = ATOMIC_INIT(0);
+static ws_call_t ws_call;
+static atomic_t call_gen = ATOMIC_INIT(0);
 
 void ws_get(watch_state_t *out) {
     k_mutex_lock(&ws_lock, K_FOREVER);
@@ -290,10 +299,30 @@ void ws_set_slot_mode(uint8_t mode) {
     k_mutex_unlock(&ws_lock);
 }
 
+uint8_t ws_get_alert_mode(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t m = ws.alert_mode;
+    k_mutex_unlock(&ws_lock);
+    return m;
+}
+
+void ws_set_alert_mode(uint8_t mode) {
+    if (mode > 2U) {
+        mode = 0U;
+    }
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.alert_mode != mode);
+    ws.alert_mode = mode;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        slot_mode_schedule_save();
+    }
+}
+
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
                           uint8_t brightness_pct, uint32_t sleep_timeout_sec,
                           bool time_format_12h, bool wrist_wake_en,
-                          uint32_t step_goal) {
+                          uint32_t step_goal, uint8_t alert_mode) {
     atomic_set(&wrist_wake_atomic, wrist_wake_en ? 1 : 0);
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.slot_mode = slot_mode;
@@ -309,6 +338,7 @@ void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
     if (step_goal >= 1000 && step_goal <= 50000) {
         ws.step_goal = step_goal;
     }
+    ws.alert_mode = (alert_mode <= 2U) ? alert_mode : 0U;
     k_mutex_unlock(&ws_lock);
 }
 
@@ -432,6 +462,7 @@ void ws_post_notification(const gb_notification_t *n) {
     }
 
     k_mutex_unlock(&ws_lock);
+    atomic_inc(&notif_gen);
 
     /* Post to queue for waking UI if sleeping (replace any unconsumed popup so only latest shows) */
     gb_notification_t discard;
@@ -480,4 +511,141 @@ void ws_notif_clear_all(void) {
     k_mutex_lock(&ws_lock, K_FOREVER);
     notif_count = 0;
     k_mutex_unlock(&ws_lock);
+    atomic_inc(&notif_gen);
+}
+
+void ws_notif_update_by_id(uint32_t id, const char *title, const char *body) {
+    if (id == 0U) return;
+    bool changed = false;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    for (int i = 0; i < notif_count; i++) {
+        if (notif_items[i].id == id) {
+            if (title && title[0]) {
+                strncpy(notif_items[i].title, title, sizeof(notif_items[i].title) - 1U);
+                notif_items[i].title[sizeof(notif_items[i].title) - 1U] = '\0';
+            }
+            if (body && body[0]) {
+                strncpy(notif_items[i].body, body, sizeof(notif_items[i].body) - 1U);
+                notif_items[i].body[sizeof(notif_items[i].body) - 1U] = '\0';
+            }
+            changed = true;
+            break;
+        }
+    }
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        atomic_inc(&notif_gen);
+    }
+}
+
+bool ws_notif_remove_by_id(uint32_t id) {
+    if (id == 0U) return false;
+    bool removed = false;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    for (int i = 0; i < notif_count; i++) {
+        if (notif_items[i].id == id) {
+            for (int j = i; j < notif_count - 1; j++) {
+                notif_items[j] = notif_items[j + 1];
+            }
+            notif_count--;
+            removed = true;
+            break;
+        }
+    }
+    k_mutex_unlock(&ws_lock);
+    if (removed) {
+        atomic_inc(&notif_gen);
+    }
+    return removed;
+}
+
+uint32_t ws_notif_get_gen(void) {
+    return (uint32_t)atomic_get(&notif_gen);
+}
+
+void ws_set_weather(const ws_weather_t *w) {
+    if (!w) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws_weather = *w;
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&weather_gen);
+}
+
+void ws_get_weather(ws_weather_t *out) {
+    if (!out) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    *out = ws_weather;
+    k_mutex_unlock(&ws_lock);
+}
+
+uint32_t ws_weather_get_gen(void) {
+    return (uint32_t)atomic_get(&weather_gen);
+}
+
+void ws_set_media_info(const char *artist, const char *track) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws_media.valid = true;
+    if (artist) {
+        strncpy(ws_media.artist, artist, sizeof(ws_media.artist) - 1U);
+        ws_media.artist[sizeof(ws_media.artist) - 1U] = '\0';
+    }
+    if (track) {
+        strncpy(ws_media.track, track, sizeof(ws_media.track) - 1U);
+        ws_media.track[sizeof(ws_media.track) - 1U] = '\0';
+    }
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&media_gen);
+}
+
+void ws_set_media_playing(bool playing) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws_media.valid = true;
+    ws_media.playing = playing;
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&media_gen);
+}
+
+void ws_get_media(ws_media_t *out) {
+    if (!out) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    *out = ws_media;
+    k_mutex_unlock(&ws_lock);
+}
+
+uint32_t ws_media_get_gen(void) {
+    return (uint32_t)atomic_get(&media_gen);
+}
+
+void ws_set_call(bool active, bool incoming, const char *name, const char *number) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws_call.active = active;
+    ws_call.incoming = incoming;
+    if (name) {
+        strncpy(ws_call.name, name, sizeof(ws_call.name) - 1U);
+        ws_call.name[sizeof(ws_call.name) - 1U] = '\0';
+    } else if (!active) {
+        ws_call.name[0] = '\0';
+    }
+    if (number) {
+        strncpy(ws_call.number, number, sizeof(ws_call.number) - 1U);
+        ws_call.number[sizeof(ws_call.number) - 1U] = '\0';
+    } else if (!active) {
+        ws_call.number[0] = '\0';
+    }
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&call_gen);
+    if (active && incoming) {
+        ws_activity_tagged("ble_call");
+    }
+}
+
+void ws_get_call(ws_call_t *out) {
+    if (!out) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    *out = ws_call;
+    k_mutex_unlock(&ws_lock);
+}
+
+uint32_t ws_call_get_gen(void) {
+    return (uint32_t)atomic_get(&call_gen);
 }

@@ -22,6 +22,7 @@
 #include "flight_log.h"
 #include "health_log.h"
 #include "power_track.h"
+#include "alarms.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(slot_mode, LOG_LEVEL_INF);
@@ -117,7 +118,8 @@ typedef struct __packed {
     uint32_t sleep_timeout_sec; /* 0, 15, 30, 60 */
     uint8_t  time_format_12h;   /* 0/1 */
     uint8_t  wrist_wake_en;     /* 0/1 */
-    uint16_t reserved;          /* future use */
+    uint8_t  alert_mode;        /* 0=Both, 1=Haptic Only, 2=Silent */
+    uint8_t  reserved;          /* future use */
     uint32_t step_goal;
 } xw_persisted_cfg_t;
 
@@ -140,6 +142,8 @@ static health_nvs_blob_t health_nvs_scratch;
 static bool health_loaded = false;
 static power_nvs_blob_t power_nvs_scratch;
 static bool power_loaded = false;
+static alarm_nvs_blob_t alarm_nvs_scratch;
+static bool alarm_loaded = false;
 static K_MUTEX_DEFINE(nvs_health_lock);
 static bool nvs_ready = false;
 
@@ -187,6 +191,9 @@ static K_WORK_DELAYABLE_DEFINE(steps_save_work, steps_save_work_fn);
 static void power_save_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(power_save_work, power_save_work_fn);
 
+static void alarms_save_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(alarms_save_work, alarms_save_work_fn);
+
 static void reboot_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_fn);
 
@@ -226,6 +233,15 @@ static int xw_settings_set(const char *name, size_t len,
             return 0;
         }
         memset(&power_nvs_scratch, 0, sizeof(power_nvs_scratch));
+    } else if (strcmp(name, "alm") == 0 && len == sizeof(alarm_nvs_blob_t)) {
+        ssize_t rc = read_cb(cb_arg, &alarm_nvs_scratch, sizeof(alarm_nvs_scratch));
+        if (rc == (ssize_t)sizeof(alarm_nvs_scratch) &&
+            alarm_nvs_scratch.magic == XW_ALARM_MAGIC &&
+            alarm_nvs_scratch.version == XW_ALARM_VER) {
+            alarm_loaded = true;
+            return 0;
+        }
+        memset(&alarm_nvs_scratch, 0, sizeof(alarm_nvs_scratch));
     } else if (strcmp(name, "steps") == 0 && len == sizeof(xw_persisted_steps_t)) {
         xw_persisted_steps_t tmp;
         ssize_t rc = read_cb(cb_arg, &tmp, sizeof(tmp));
@@ -255,6 +271,7 @@ static void build_cfg_from_state(xw_persisted_cfg_t *out, slot_mode_t mode_overr
     out->sleep_timeout_sec = s.sleep_timeout_sec;
     out->time_format_12h = s.time_format_12h ? 1U : 0U;
     out->wrist_wake_en = s.wrist_wake_en ? 1U : 0U;
+    out->alert_mode = s.alert_mode;
     out->step_goal = s.step_goal;
 }
 
@@ -354,6 +371,35 @@ void slot_mode_schedule_power_save(void) {
         return;
     }
     k_work_reschedule(&power_save_work, K_SECONDS(15));
+}
+
+void slot_mode_save_alarms_now(void) {
+    if (!nvs_ready) {
+        return;
+    }
+
+    k_mutex_lock(&nvs_health_lock, K_FOREVER);
+    alarms_export_nvs(&alarm_nvs_scratch);
+    int err = settings_save_one("xw/alm", &alarm_nvs_scratch, sizeof(alarm_nvs_scratch));
+    k_mutex_unlock(&nvs_health_lock);
+
+    if (err == 0) {
+        LOG_INF("[NVS] Saved alarms");
+    } else {
+        LOG_ERR("[NVS] Failed to save alarms (%d)", err);
+    }
+}
+
+static void alarms_save_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    slot_mode_save_alarms_now();
+}
+
+void slot_mode_schedule_alarms_save(void) {
+    if (!nvs_ready) {
+        return;
+    }
+    k_work_reschedule(&alarms_save_work, K_SECONDS(1));
 }
 
 /* ============================================================================
@@ -646,11 +692,13 @@ int slot_mode_init(void) {
                              loaded_cfg.sleep_timeout_sec,
                              loaded_cfg.time_format_12h != 0,
                              loaded_cfg.wrist_wake_en != 0,
-                             loaded_cfg.step_goal);
-        LOG_INF("[Slot] Loaded NVS config: mode=%s, face=%u, bl=%u%%, to=%us",
+                             loaded_cfg.step_goal,
+                             loaded_cfg.alert_mode);
+        usonic_set_alert_mode((usonic_alert_mode_t)ws_get_alert_mode());
+        LOG_INF("[Slot] Loaded NVS config: mode=%s, face=%u, bl=%u%%, to=%us, alert=%u",
                 active_mode == SLOT_MODE_USONIC_SD ? "uSonicSD" : "SD+USB",
                 loaded_cfg.watch_face, loaded_cfg.brightness_pct,
-                loaded_cfg.sleep_timeout_sec);
+                loaded_cfg.sleep_timeout_sec, ws_get_alert_mode());
     } else {
         active_mode = SLOT_MODE_SD_CARD;
         ws_set_slot_mode(active_mode);
@@ -696,6 +744,11 @@ int slot_mode_init(void) {
                 power_nvs_scratch.head,
                 power_nvs_scratch.rested_soc_x10 / 10U,
                 power_nvs_scratch.rested_soc_x10 % 10U);
+    }
+
+    if (alarm_loaded) {
+        alarms_restore_nvs(&alarm_nvs_scratch);
+        LOG_INF("[NVS] Restored 3 alarms");
     }
 
     /* 2. Apply mode-specific GPIO / PWM / SPI3 hardware ownership */
@@ -768,11 +821,13 @@ void slot_mode_request_switch(slot_mode_t new_mode) {
     k_work_cancel_delayable(&cfg_save_work);
     k_work_cancel_delayable(&steps_save_work);
     k_work_cancel_delayable(&power_save_work);
+    k_work_cancel_delayable(&alarms_save_work);
     usonic_stop_all();
     ws_set_slot_mode(new_mode);
     save_cfg_now(new_mode);
     slot_mode_save_steps_now();
     slot_mode_save_power_now();
+    slot_mode_save_alarms_now();
 
     /* Give LVGL 250 ms to render the "Rebooting..." overlay before cold reset */
     k_work_reschedule(&reboot_work, K_MSEC(250));

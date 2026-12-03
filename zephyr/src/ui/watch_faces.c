@@ -51,6 +51,8 @@ static bool g_charging = false;
 static uint32_t g_steps = 0;
 static uint32_t g_goal = 10000;
 static bool g_ble_conn = false;
+static ws_weather_t g_wx;
+static bool g_wx_metric = false;
 
 /* Shared Active-Face Widget Pointers (cleared on every face switch) */
 static lv_obj_t *g_canvas_layer = NULL;   /* Custom LV_EVENT_DRAW_MAIN vector layer */
@@ -64,9 +66,7 @@ static lv_obj_t *g_bat_pct_lbl = NULL;
 static lv_obj_t *g_p_dotw = NULL;
 static lv_obj_t *g_p_month = NULL;
 static lv_obj_t *g_p_date_num = NULL;
-static lv_obj_t *g_p_dig_colon = NULL;
-static lv_obj_t *g_p_dig_hr = NULL;
-static lv_obj_t *g_p_dig_min = NULL;
+static lv_obj_t *g_p_wx_pill = NULL;
 static lv_obj_t *g_p_steps = NULL;
 static lv_obj_t *g_p_ble = NULL;
 
@@ -83,7 +83,7 @@ static lv_obj_t *g_d_ble_lbl = NULL;
 /* Orbital Face Widgets */
 static lv_obj_t *g_o_date_lbl = NULL;
 static lv_obj_t *g_o_steps_lbl = NULL;
-static lv_obj_t *g_o_dig_lbl = NULL;
+static lv_obj_t *g_o_wx_pill = NULL;
 static lv_obj_t *g_o_ble_dot = NULL;
 
 /* ============================================================================== */
@@ -754,6 +754,229 @@ static void build_tappable_battery(lv_obj_t *parent, lv_coord_t x_ofs, lv_coord_
 }
 
 /* ============================================================================== */
+/* Shared Direct-RGB565 Mini Meteocon & Weather Pill Complication                 */
+/* ============================================================================== */
+
+static int16_t wf_temp_k_to_disp(int16_t k, bool metric) {
+    int32_t c = (int32_t)k - 273;
+    if (metric) {
+        return (int16_t)c;
+    }
+    int32_t num = c * 9;
+    return (int16_t)(((num >= 0) ? (num + 2) : (num - 2)) / 5 + 32);
+}
+
+/*
+ * Compact 16x14 direct-RGB565 meteocon centered at (cx, cy).
+ * Covers OpenWeather condition codes:
+ *   200..299 Storm | 300..599 Rain | 600..699 Snow | 700..799 Fog/Mist
+ *   800 Clear Sun  | 801..802 Partly Cloudy | 803..804 Overcast | !valid Muted Cloud
+ */
+static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
+                               uint16_t code, bool valid) {
+    if (!valid) {
+        lv_color_t muted = lv_color_hex(0x4E5C78);
+        fast_fill_rect(draw_ctx, (int16_t)(cx - 6), (int16_t)(cy - 1),
+                       (int16_t)(cx + 6), (int16_t)(cy + 3), muted);
+        draw_circle_dot(draw_ctx, (int16_t)(cx - 3), (int16_t)(cy - 1), 3,
+                        muted, LV_OPA_COVER, 0, muted);
+        draw_circle_dot(draw_ctx, (int16_t)(cx + 2), (int16_t)(cy - 2), 4,
+                        muted, LV_OPA_COVER, 0, muted);
+        return;
+    }
+
+    bool is_storm  = (code >= 200U && code < 300U);
+    bool is_rain   = (code >= 300U && code < 600U);
+    bool is_snow   = (code >= 600U && code < 700U);
+    bool is_fog    = (code >= 700U && code < 800U);
+    bool is_clear  = (code == 800U || code == 0U);
+    bool is_partly = (code == 801U || code == 802U);
+
+    if (is_clear) {
+        lv_color_t sun = lv_color_hex(0xFFD54F);
+        draw_circle_dot(draw_ctx, cx, cy, 4, sun, LV_OPA_COVER, 0, sun);
+        /* 8 crisp radial sun rays */
+        fast_draw_line(draw_ctx, cx, (int16_t)(cy - 6), cx, (int16_t)(cy - 7), 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, cx, (int16_t)(cy + 6), cx, (int16_t)(cy + 7), 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx - 6), cy, (int16_t)(cx - 7), cy, 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 6), cy, (int16_t)(cx + 7), cy, 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx - 4), (int16_t)(cy - 4), (int16_t)(cx - 5), (int16_t)(cy - 5), 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 4), (int16_t)(cy - 4), (int16_t)(cx + 5), (int16_t)(cy - 5), 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx - 4), (int16_t)(cy + 4), (int16_t)(cx - 5), (int16_t)(cy + 5), 1, sun, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 4), (int16_t)(cy + 4), (int16_t)(cx + 5), (int16_t)(cy + 5), 1, sun, LV_OPA_COVER);
+        return;
+    }
+
+    if (is_partly) {
+        lv_color_t sun = lv_color_hex(0xFFD54F);
+        draw_circle_dot(draw_ctx, (int16_t)(cx - 3), (int16_t)(cy - 3), 4,
+                        sun, LV_OPA_COVER, 0, sun);
+    }
+
+    /* Cloud body (shifted slightly up when rain/storm/snow/fog sits beneath) */
+    int16_t cy0 = (is_storm || is_rain || is_snow || is_fog) ? (int16_t)(cy - 2) : (int16_t)(cy + 1);
+    lv_color_t cld = (is_storm || is_rain) ? lv_color_hex(0x8FA7C7)
+                   : (is_fog ? lv_color_hex(0x90A4AE) : lv_color_hex(0xD4E0F2));
+
+    fast_fill_rect(draw_ctx, (int16_t)(cx - 6), (int16_t)(cy0 - 1),
+                   (int16_t)(cx + 6), (int16_t)(cy0 + 2), cld);
+    draw_circle_dot(draw_ctx, (int16_t)(cx - 4), cy0, 2, cld, LV_OPA_COVER, 0, cld);
+    draw_circle_dot(draw_ctx, (int16_t)(cx + 5), cy0, 2, cld, LV_OPA_COVER, 0, cld);
+    draw_circle_dot(draw_ctx, (int16_t)(cx - 2), (int16_t)(cy0 - 2), 3, cld, LV_OPA_COVER, 0, cld);
+    draw_circle_dot(draw_ctx, (int16_t)(cx + 2), (int16_t)(cy0 - 3), 4, cld, LV_OPA_COVER, 0, cld);
+
+    if (is_rain) {
+        lv_color_t drop = lv_color_hex(0x00E5FF);
+        for (int16_t d = -4; d <= 4; d += 4) {
+            fast_draw_line(draw_ctx, (int16_t)(cx + d), (int16_t)(cy0 + 4),
+                           (int16_t)(cx + d - 1), (int16_t)(cy0 + 7), 1, drop, LV_OPA_COVER);
+        }
+    } else if (is_storm) {
+        lv_color_t drop = lv_color_hex(0x00E5FF);
+        lv_color_t bolt = lv_color_hex(0xFFD54F);
+        fast_draw_line(draw_ctx, (int16_t)(cx - 5), (int16_t)(cy0 + 4),
+                       (int16_t)(cx - 6), (int16_t)(cy0 + 7), 1, drop, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 5), (int16_t)(cy0 + 4),
+                       (int16_t)(cx + 4), (int16_t)(cy0 + 7), 1, drop, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 1), (int16_t)(cy0 + 2),
+                       (int16_t)(cx - 1), (int16_t)(cy0 + 5), 2, bolt, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx - 1), (int16_t)(cy0 + 5),
+                       (int16_t)(cx + 1), (int16_t)(cy0 + 5), 1, bolt, LV_OPA_COVER);
+        fast_draw_line(draw_ctx, (int16_t)(cx + 1), (int16_t)(cy0 + 5),
+                       (int16_t)(cx - 1), (int16_t)(cy0 + 8), 1, bolt, LV_OPA_COVER);
+    } else if (is_snow) {
+        lv_color_t ice = lv_color_hex(0xB3E5FC);
+        fast_fill_rect(draw_ctx, (int16_t)(cx - 5), (int16_t)(cy0 + 4), (int16_t)(cx - 4), (int16_t)(cy0 + 5), ice);
+        fast_fill_rect(draw_ctx, (int16_t)(cx - 1), (int16_t)(cy0 + 6), (int16_t)(cx + 0), (int16_t)(cy0 + 7), ice);
+        fast_fill_rect(draw_ctx, (int16_t)(cx + 4), (int16_t)(cy0 + 4), (int16_t)(cx + 5), (int16_t)(cy0 + 5), ice);
+    } else if (is_fog) {
+        lv_color_t mist = lv_color_hex(0x78909C);
+        fast_hline(draw_ctx, (int16_t)(cx - 6), (int16_t)(cx + 5), (int16_t)(cy0 + 5), mist, LV_OPA_COVER);
+        fast_hline(draw_ctx, (int16_t)(cx - 4), (int16_t)(cx + 6), (int16_t)(cy0 + 7), mist, LV_OPA_COVER);
+    }
+}
+
+/* Draw centered [16px meteocon] + 4px gap + 16px live temp + crisp hollow degree ring */
+static void draw_wx_icon_and_temp(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy) {
+    char tbuf[8];
+    if (g_wx.valid) {
+        snprintf(tbuf, sizeof(tbuf), "%d", wf_temp_k_to_disp(g_wx.temp_k, g_wx_metric));
+    } else {
+        snprintf(tbuf, sizeof(tbuf), "--");
+    }
+
+    const lv_font_t *font = &lv_font_montserrat_16;
+    lv_point_t tsz;
+    lv_txt_get_size(&tsz, tbuf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+
+    int16_t icon_w = 16;
+    int16_t gap = 4;
+    int16_t deg_w = g_wx.valid ? 5 : 0;
+    int16_t total_w = (int16_t)(icon_w + gap + tsz.x + deg_w);
+    int16_t x0 = (int16_t)(cx - total_w / 2);
+
+    draw_mini_meteocon(draw_ctx, (int16_t)(x0 + icon_w / 2), cy, g_wx.code, g_wx.valid);
+
+    lv_color_t tcol = g_wx.valid ? lv_color_hex(0xE8EEF5) : lv_color_hex(0x5A6A85);
+    lv_draw_label_dsc_t ldsc;
+    lv_draw_label_dsc_init(&ldsc);
+    ldsc.font = font;
+    ldsc.color = tcol;
+    ldsc.align = LV_TEXT_ALIGN_LEFT;
+
+    int16_t tx = (int16_t)(x0 + icon_w + gap);
+    int16_t ty = (int16_t)(cy - tsz.y / 2);
+    lv_area_t ta = {
+        .x1 = tx,
+        .y1 = ty,
+        .x2 = (lv_coord_t)(tx + tsz.x + 2),
+        .y2 = (lv_coord_t)(ty + tsz.y),
+    };
+    lv_draw_label(draw_ctx, &ldsc, &ta, tbuf, NULL);
+
+    if (g_wx.valid) {
+        draw_circle_dot(draw_ctx, (int16_t)(tx + tsz.x + 3), (int16_t)(ty + 4),
+                        2, lv_color_black(), LV_OPA_TRANSP, 1, tcol);
+    }
+}
+
+/* Pilot Option C Recessed Weather Sub-Dial: Icon + Live Temp over Color-Coded Hi / Lo */
+static void pilot_wx_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx || !draw_ctx->buf || !draw_ctx->clip_area) return;
+
+    int16_t cx = (int16_t)((obj->coords.x1 + obj->coords.x2) / 2);
+    int16_t cy = (int16_t)((obj->coords.y1 + obj->coords.y2) / 2);
+
+    /* Row 1: Meteocon + Live Temp */
+    draw_wx_icon_and_temp(draw_ctx, cx, (int16_t)(cy - 7));
+
+    /* Row 2: Color-coded Hi / Lo in 12px Montserrat */
+    const lv_font_t *hfont = &lv_font_montserrat_12;
+    lv_draw_label_dsc_t ldsc;
+    lv_draw_label_dsc_init(&ldsc);
+    ldsc.font = hfont;
+    ldsc.align = LV_TEXT_ALIGN_LEFT;
+
+    int16_t row2_y = (int16_t)(cy + 9);
+
+    if (!g_wx.valid || g_wx.hi_k <= 0 || g_wx.lo_k <= 0) {
+        const char *nd = "-- / --";
+        lv_point_t sz;
+        lv_txt_get_size(&sz, nd, hfont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        ldsc.color = lv_color_hex(0x5A6A85);
+        lv_area_t a = {
+            .x1 = (lv_coord_t)(cx - sz.x / 2),
+            .y1 = (lv_coord_t)(row2_y - sz.y / 2),
+            .x2 = (lv_coord_t)(cx + sz.x / 2 + 2),
+            .y2 = (lv_coord_t)(row2_y + sz.y / 2 + 1),
+        };
+        lv_draw_label(draw_ctx, &ldsc, &a, nd, NULL);
+        return;
+    }
+
+    char hi_s[8], lo_s[8];
+    const char *sep = " / ";
+    snprintf(hi_s, sizeof(hi_s), "%d", wf_temp_k_to_disp(g_wx.hi_k, g_wx_metric));
+    snprintf(lo_s, sizeof(lo_s), "%d", wf_temp_k_to_disp(g_wx.lo_k, g_wx_metric));
+
+    lv_point_t sz_hi, sz_sep, sz_lo;
+    lv_txt_get_size(&sz_hi,  hi_s, hfont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_txt_get_size(&sz_sep, sep,  hfont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_txt_get_size(&sz_lo,  lo_s, hfont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+
+    int16_t total_w = (int16_t)(sz_hi.x + sz_sep.x + sz_lo.x);
+    int16_t x0 = (int16_t)(cx - total_w / 2);
+    int16_t y0 = (int16_t)(row2_y - sz_hi.y / 2);
+
+    ldsc.color = lv_color_hex(0xFFB74D); /* Warm Amber High */
+    lv_area_t a_hi = { x0, y0, (lv_coord_t)(x0 + sz_hi.x + 2), (lv_coord_t)(y0 + sz_hi.y) };
+    lv_draw_label(draw_ctx, &ldsc, &a_hi, hi_s, NULL);
+
+    ldsc.color = lv_color_hex(0x546E7A); /* Muted Slash */
+    int16_t x1 = (int16_t)(x0 + sz_hi.x);
+    lv_area_t a_sep = { x1, y0, (lv_coord_t)(x1 + sz_sep.x + 2), (lv_coord_t)(y0 + sz_sep.y) };
+    lv_draw_label(draw_ctx, &ldsc, &a_sep, sep, NULL);
+
+    ldsc.color = lv_color_hex(0x64B5F6); /* Cool Sky Low */
+    int16_t x2 = (int16_t)(x1 + sz_sep.x);
+    lv_area_t a_lo = { x2, y0, (lv_coord_t)(x2 + sz_lo.x + 2), (lv_coord_t)(y0 + sz_lo.y) };
+    lv_draw_label(draw_ctx, &ldsc, &a_lo, lo_s, NULL);
+}
+
+/* Orbital Compact Aerospace Pill: Live Meteocon + 16px Temp Only (No Hi/Lo for max legibility) */
+static void orbital_wx_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx || !draw_ctx->buf || !draw_ctx->clip_area) return;
+
+    int16_t cx = (int16_t)((obj->coords.x1 + obj->coords.x2) / 2);
+    int16_t cy = (int16_t)((obj->coords.y1 + obj->coords.y2) / 2);
+    draw_wx_icon_and_temp(draw_ctx, cx, cy);
+}
+
+/* ============================================================================== */
 /* FACE 0: PILOT (Authentic Aviation Dial + Flieger Sword Hands + Super-LumiNova) */
 /* ============================================================================== */
 
@@ -926,23 +1149,18 @@ static void build_face_pilot(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_p_date_num, lv_color_white(), 0);
     lv_obj_center(g_p_date_num);
 
-    /* Digital sub-clock (12 o'clock) */
-    g_p_dig_colon = lv_label_create(parent);
-    lv_label_set_text(g_p_dig_colon, ":");
-    lv_obj_set_style_text_font(g_p_dig_colon, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(g_p_dig_colon, lv_color_hex(0x78909C), 0);
-    lv_obj_align(g_p_dig_colon, LV_ALIGN_CENTER, 0, -52);
-    lv_obj_clear_flag(g_p_dig_colon, LV_OBJ_FLAG_CLICKABLE);
-
-    g_p_dig_hr = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_p_dig_hr, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(g_p_dig_hr, lv_color_hex(0xB0BEC5), 0);
-    lv_obj_clear_flag(g_p_dig_hr, LV_OBJ_FLAG_CLICKABLE);
-
-    g_p_dig_min = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_p_dig_min, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(g_p_dig_min, lv_color_hex(0xB0BEC5), 0);
-    lv_obj_clear_flag(g_p_dig_min, LV_OBJ_FLAG_CLICKABLE);
+    /* Recessed 12 o'clock Weather Sub-Dial Pill (Option C: mirrors 6 o'clock battery well) */
+    g_p_wx_pill = lv_obj_create(parent);
+    lv_obj_set_size(g_p_wx_pill, 88, 36);
+    lv_obj_align(g_p_wx_pill, LV_ALIGN_CENTER, 0, -54);
+    lv_obj_set_style_bg_color(g_p_wx_pill, lv_color_hex(0x060A14), 0);
+    lv_obj_set_style_bg_opa(g_p_wx_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(g_p_wx_pill, lv_color_hex(0x243450), 0);
+    lv_obj_set_style_border_width(g_p_wx_pill, 1, 0);
+    lv_obj_set_style_radius(g_p_wx_pill, 14, 0);
+    lv_obj_set_style_pad_all(g_p_wx_pill, 0, 0);
+    lv_obj_clear_flag(g_p_wx_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_p_wx_pill, pilot_wx_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Subdial Steps & BLE Icon Status */
     g_p_steps = lv_label_create(parent);
@@ -1294,7 +1512,7 @@ static void build_face_orbital(lv_obj_t *parent) {
     /* Top Beveled Recessed Date Aperture ("SUN NOV 29") */
     lv_obj_t *date_pill = lv_obj_create(parent);
     lv_obj_set_size(date_pill, 94, 18);
-    lv_obj_align(date_pill, LV_ALIGN_CENTER, 0, -58);
+    lv_obj_align(date_pill, LV_ALIGN_CENTER, 0, -59);
     lv_obj_set_style_bg_color(date_pill, lv_color_hex(0x070C18), 0);
     lv_obj_set_style_bg_opa(date_pill, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(date_pill, lv_color_hex(0x233859), 0);
@@ -1309,12 +1527,18 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_o_date_lbl, lv_color_hex(0xFFD54F), 0);
     lv_obj_center(g_o_date_lbl);
 
-    /* Subtle Digital Time HUD beneath Date */
-    g_o_dig_lbl = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_o_dig_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(g_o_dig_lbl, lv_color_hex(0x90CAF9), 0);
-    lv_obj_align(g_o_dig_lbl, LV_ALIGN_CENTER, 0, -37);
-    lv_obj_clear_flag(g_o_dig_lbl, LV_OBJ_FLAG_CLICKABLE);
+    /* Compact Matched Weather Pill beneath Date (Meteocon + Live Temp Only for legibility) */
+    g_o_wx_pill = lv_obj_create(parent);
+    lv_obj_set_size(g_o_wx_pill, 70, 22);
+    lv_obj_align(g_o_wx_pill, LV_ALIGN_CENTER, 0, -34);
+    lv_obj_set_style_bg_color(g_o_wx_pill, lv_color_hex(0x070C18), 0);
+    lv_obj_set_style_bg_opa(g_o_wx_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(g_o_wx_pill, lv_color_hex(0x233859), 0);
+    lv_obj_set_style_border_width(g_o_wx_pill, 1, 0);
+    lv_obj_set_style_radius(g_o_wx_pill, 11, 0);
+    lv_obj_set_style_pad_all(g_o_wx_pill, 0, 0);
+    lv_obj_clear_flag(g_o_wx_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_o_wx_pill, orbital_wx_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* BLE Sync Beveled Micro-Indicator Dot at 9 o'clock inside inner ring */
     g_o_ble_dot = lv_obj_create(parent);
@@ -1356,13 +1580,13 @@ static void clear_widget_ptrs(void) {
     g_bat_pct_lbl = NULL;
 
     g_p_dotw = g_p_month = g_p_date_num = NULL;
-    g_p_dig_colon = g_p_dig_hr = g_p_dig_min = NULL;
+    g_p_wx_pill = NULL;
     g_p_steps = g_p_ble = NULL;
 
     g_d_bg = g_d_calendar = g_d_time_hm = g_d_time_sec = g_d_ampm = NULL;
     g_d_steps_val = g_d_ble_pill = g_d_ble_lbl = NULL;
 
-    g_o_date_lbl = g_o_steps_lbl = g_o_dig_lbl = g_o_ble_dot = NULL;
+    g_o_date_lbl = g_o_steps_lbl = g_o_wx_pill = g_o_ble_dot = NULL;
 }
 
 static void root_long_press_cb(lv_event_t *e) {
@@ -1377,11 +1601,13 @@ static void sync_all_face_data(void) {
     wf_update_battery(g_batt_pct, g_charging);
     wf_update_steps(g_steps, g_goal);
     wf_update_ble(g_ble_conn);
+    wf_update_weather(&g_wx, g_wx_metric);
 }
 
 void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
     g_root = parent;
     g_on_change = on_change;
+    ws_get_weather(&g_wx);
     g_active_face = ws_get_watch_face();
     if (g_active_face >= WF_COUNT) {
         g_active_face = WF_PILOT;
@@ -1446,15 +1672,6 @@ void wf_update_time(int hour, int min, int sec) {
     }
 
     if (g_active_face == WF_PILOT) {
-        if (g_p_dig_hr && g_p_dig_min && g_p_dig_colon) {
-            char buf_h[8], buf_m[8];
-            snprintf(buf_h, sizeof(buf_h), is_12h ? "%d" : "%02d", disp_hr);
-            snprintf(buf_m, sizeof(buf_m), "%02d", min);
-            lv_label_set_text(g_p_dig_hr, buf_h);
-            lv_label_set_text(g_p_dig_min, buf_m);
-            lv_obj_align_to(g_p_dig_hr, g_p_dig_colon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
-            lv_obj_align_to(g_p_dig_min, g_p_dig_colon, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
-        }
         if (g_canvas_layer) {
             lv_obj_invalidate(g_canvas_layer);
         }
@@ -1473,15 +1690,23 @@ void wf_update_time(int hour, int min, int sec) {
             lv_label_set_text(g_d_ampm, is_12h ? ((hour >= 12) ? "PM" : "AM") : "24H");
         }
     } else if (g_active_face == WF_ORBITAL) {
-        if (g_o_dig_lbl) {
-            char buf[12];
-            snprintf(buf, sizeof(buf), is_12h ? "%d:%02d" : "%02d:%02d", disp_hr, min);
-            lv_label_set_text(g_o_dig_lbl, buf);
-        }
         /* Outer seconds arc lives on bg child 0, hands on g_canvas_layer -> invalidate root */
         if (g_root) {
             lv_obj_invalidate(g_root);
         }
+    }
+}
+
+void wf_update_weather(const ws_weather_t *w, bool metric) {
+    if (w) {
+        g_wx = *w;
+    }
+    g_wx_metric = metric;
+
+    if (g_active_face == WF_PILOT && g_p_wx_pill) {
+        lv_obj_invalidate(g_p_wx_pill);
+    } else if (g_active_face == WF_ORBITAL && g_o_wx_pill) {
+        lv_obj_invalidate(g_o_wx_pill);
     }
 }
 

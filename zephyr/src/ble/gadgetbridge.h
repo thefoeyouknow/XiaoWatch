@@ -25,6 +25,9 @@ void gadgetbridge_tx_status(int battery_pct, bool charging);
 void gadgetbridge_tx_version(void);
 int  gadgetbridge_tx_activity(uint32_t step_delta);
 void gadgetbridge_tx_music_cmd(const char *command);
+void gadgetbridge_tx_notify_action(uint32_t id, const char *action);
+void gadgetbridge_tx_find_phone(bool ring);
+void gadgetbridge_tx_call_action(const char *action);
 
 /* Optional historical health sync (actfetch): bind wakeup sem & service pending fetches from ble_thread */
 struct k_sem;

@@ -18,6 +18,7 @@
 #include "ble_nus.h"
 #include "sensors/rtc_sync.h"
 #include "periph/health_log.h"
+#include "periph/usonic.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(gadgetbridge, LOG_LEVEL_INF);
@@ -25,6 +26,7 @@ LOG_MODULE_REGISTER(gadgetbridge, LOG_LEVEL_INF);
 static gb_notif_cb_t notification_callback = NULL;
 static char rx_buffer[1024];
 static size_t rx_idx = 0;
+static bool rx_truncated = false;
 
 static struct k_sem *actfetch_wake_sem = NULL;
 static atomic_t actfetch_pending = ATOMIC_INIT(0);
@@ -132,6 +134,17 @@ static void handle_set_time(const char *line) {
             tm_local.tm_hour, tm_local.tm_min, tm_local.tm_sec, s_tz_min, ret);
 }
 
+static int16_t normalize_temp_k(long v) {
+    /* Gadgetbridge WeatherSpec sends Kelvin (e.g. 295); some bridges send Celsius (-40..60) */
+    if (v > 150 && v < 400) {
+        return (int16_t)v;
+    }
+    if (v >= -80 && v <= 100) {
+        return (int16_t)(v + 273);
+    }
+    return 0;
+}
+
 static void handle_gb_json(const char *json) {
     char type[24];
     if (!get_json_str(json, "t", type, sizeof(type))) return;
@@ -149,6 +162,70 @@ static void handle_gb_json(const char *json) {
         if (notification_callback) {
             notification_callback(&n);
         }
+    } else if (strcmp(type, "notify~") == 0) {
+        long id = 0;
+        if (get_json_int(json, "id", &id) && id != 0) {
+            char title[64] = {0};
+            char body[128] = {0};
+            get_json_str(json, "title", title, sizeof(title));
+            get_json_str(json, "body", body, sizeof(body));
+            ws_notif_update_by_id((uint32_t)id, title[0] ? title : NULL, body[0] ? body : NULL);
+            LOG_INF("Notification updated (id=%ld)", id);
+        }
+    } else if (strcmp(type, "notify-") == 0) {
+        long id = 0;
+        if (get_json_int(json, "id", &id) && id != 0) {
+            (void)ws_notif_remove_by_id((uint32_t)id);
+            LOG_INF("Notification removed from phone (id=%ld)", id);
+        }
+    } else if (strcmp(type, "weather") == 0) {
+        ws_weather_t w = {0};
+        long v = 0;
+        if (get_json_int(json, "temp", &v)) {
+            w.temp_k = normalize_temp_k(v);
+            w.valid = (w.temp_k > 0);
+        }
+        if (get_json_int(json, "hi", &v))   w.hi_k = normalize_temp_k(v);
+        if (get_json_int(json, "lo", &v))   w.lo_k = normalize_temp_k(v);
+        if (get_json_int(json, "hum", &v))  w.hum = (uint8_t)((v < 0) ? 0 : (v > 100 ? 100 : v));
+        if (get_json_int(json, "rain", &v)) w.rain = (uint8_t)((v < 0) ? 0 : (v > 100 ? 100 : v));
+        if (get_json_int(json, "wind", &v)) w.wind_kph = (uint16_t)((v < 0) ? 0 : v);
+        if (get_json_int(json, "code", &v)) w.code = (uint16_t)((v < 0) ? 0 : v);
+        get_json_str(json, "txt", w.cond, sizeof(w.cond));
+        get_json_str(json, "loc", w.loc, sizeof(w.loc));
+        if (w.valid) {
+            ws_set_weather(&w);
+            LOG_INF("Weather synced: %dK (%d..%dK) hum=%u%% '%s' [%s]",
+                    w.temp_k, w.lo_k, w.hi_k, w.hum, w.cond, w.loc);
+        }
+    } else if (strcmp(type, "musicinfo") == 0) {
+        char artist[36] = {0};
+        char track[40] = {0};
+        get_json_str(json, "artist", artist, sizeof(artist));
+        get_json_str(json, "track", track, sizeof(track));
+        ws_set_media_info(artist, track);
+        LOG_INF("Media info: '%s' - '%s'", track, artist);
+    } else if (strcmp(type, "musicstate") == 0) {
+        char st[16] = {0};
+        if (get_json_str(json, "state", st, sizeof(st))) {
+            ws_set_media_playing(strcmp(st, "play") == 0);
+            LOG_INF("Media state: %s", st);
+        }
+    } else if (strcmp(type, "call") == 0) {
+        char cmd[16] = {0};
+        char name[36] = {0};
+        char number[24] = {0};
+        get_json_str(json, "cmd", cmd, sizeof(cmd));
+        get_json_str(json, "name", name, sizeof(name));
+        get_json_str(json, "number", number, sizeof(number));
+        if (strcmp(cmd, "incoming") == 0) {
+            ws_set_call(true, true, name, number);
+            LOG_INF("Incoming call: %s (%s)", name[0] ? name : "Unknown", number);
+        } else if (strcmp(cmd, "end") == 0 || strcmp(cmd, "start") == 0 ||
+                   strcmp(cmd, "accept") == 0) {
+            ws_set_call(false, false, NULL, NULL);
+            LOG_INF("Call state cleared (%s)", cmd);
+        }
     } else if (strcmp(type, "actfetch") == 0) {
         int64_t ts = 0;
         (void)get_json_int64(json, "ts", &ts);
@@ -163,8 +240,16 @@ static void handle_gb_json(const char *json) {
             k_sem_give(actfetch_wake_sem);
         }
         LOG_INF("GB actfetch requested (since=%lld)", ts);
-    } else if (strcmp(type, "find") == 0 || strcmp(type, "vibrate") == 0) {
-        ws_activity(); /* Wake the screen */
+    } else if (strcmp(type, "find") == 0) {
+        if (strstr(json, "\"n\":false")) {
+            usonic_stop_all();
+        } else {
+            ws_activity_tagged("gb_find");
+            usonic_play_pattern(USONIC_PAT_FIND);
+        }
+    } else if (strcmp(type, "vibrate") == 0) {
+        ws_activity_tagged("gb_vibe");
+        usonic_play_pattern(USONIC_PAT_FIND);
     } else {
         LOG_DBG("Unhandled GB message type '%s'", type);
     }
@@ -200,13 +285,18 @@ void gadgetbridge_process_rx(const uint8_t *data, size_t len) {
             const char *prompt = "\r\n>";
             ble_nus_send((const uint8_t *)prompt, strlen(prompt));
             rx_idx = 0;
+            rx_truncated = false;
             continue;
         }
         if (c == '\n') {
             if (rx_idx > 0) {
                 rx_buffer[rx_idx] = '\0';
+                if (rx_truncated) {
+                    LOG_INF("GB RX long line truncated at %u B (processing head)", (unsigned)rx_idx);
+                }
                 process_line(rx_buffer);
                 rx_idx = 0;
+                rx_truncated = false;
             }
         } else if ((unsigned char)c < 0x20 && c != '\r') {
             /* Skip \x10 (Espruino "echo off") and control chars */
@@ -215,8 +305,8 @@ void gadgetbridge_process_rx(const uint8_t *data, size_t len) {
             if (rx_idx < sizeof(rx_buffer) - 1) {
                 rx_buffer[rx_idx++] = c;
             } else {
-                LOG_WRN("GB RX overflow, dropping line");
-                rx_idx = 0;
+                /* Keep the head of long payloads (e.g. weather with multi-day forecast arrays) */
+                rx_truncated = true;
             }
         }
     }
@@ -260,6 +350,25 @@ int gadgetbridge_tx_activity(uint32_t step_delta) {
 void gadgetbridge_tx_music_cmd(const char *command) {
     char buf[64];
     gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"music\",\"n\":\"%s\"} \n", command));
+}
+
+void gadgetbridge_tx_notify_action(uint32_t id, const char *action) {
+    if (id == 0U || !action) return;
+    char buf[72];
+    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"notify\",\"id\":%u,\"n\":\"%s\"} \n",
+                          id, action));
+}
+
+void gadgetbridge_tx_find_phone(bool ring) {
+    char buf[48];
+    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"findPhone\",\"n\":%s} \n",
+                          ring ? "true" : "false"));
+}
+
+void gadgetbridge_tx_call_action(const char *action) {
+    if (!action) return;
+    char buf[64];
+    gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"call\",\"n\":\"%s\"} \n", action));
 }
 
 void gadgetbridge_set_actfetch_sem(struct k_sem *sem) {
