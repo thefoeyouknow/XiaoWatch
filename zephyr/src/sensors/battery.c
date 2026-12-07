@@ -84,6 +84,8 @@ uint16_t battery_mv_to_soc_x10(uint16_t batt_mv) {
     return 1000U;
 }
 
+static uint16_t g_ema_mv = 0U;
+
 int battery_read(uint16_t *voltage_mv, uint8_t *soc_pct) {
     if (!adc_is_ready_dt(&batt_channel)) {
         return -ENODEV;
@@ -99,27 +101,54 @@ int battery_read(uint16_t *voltage_mv, uint8_t *soc_pct) {
         return ret;
     }
 
-    ret = adc_read_dt(&batt_channel, &sequence);
-    if (ret != 0) {
-        LOG_ERR("ADC read error (%d)", ret);
-        return ret;
+    /* Take 5 quick SAADC samples and pick median to reject transient BLE/SPI load sag */
+    uint16_t samples[5];
+    uint8_t valid_n = 0U;
+    for (uint8_t i = 0U; i < 5U; i++) {
+        ret = adc_read_dt(&batt_channel, &sequence);
+        if (ret != 0) {
+            LOG_ERR("ADC read error (%d)", ret);
+            return ret;
+        }
+        int32_t val_mv = (int32_t)sample_buffer[0];
+        ret = adc_raw_to_millivolts_dt(&batt_channel, &val_mv);
+        if (ret != 0) {
+            LOG_ERR("ADC raw to mV conversion error (%d)", ret);
+            return ret;
+        }
+        /* Xiao Round display voltage divider uses 100k / 100k -> multiply by 2 */
+        int32_t mv = val_mv * 2;
+        if (mv < 0) mv = 0;
+        samples[valid_n++] = (uint16_t)mv;
+        if (i < 4U) {
+            k_msleep(1);
+        }
     }
 
-    int32_t val_mv = (int32_t)sample_buffer[0];
-    ret = adc_raw_to_millivolts_dt(&batt_channel, &val_mv);
-    if (ret != 0) {
-        LOG_ERR("ADC raw to mV conversion error (%d)", ret);
-        return ret;
+    /* Simple insertion sort for 5-sample median */
+    for (uint8_t i = 1U; i < valid_n; i++) {
+        uint16_t key = samples[i];
+        int8_t j = (int8_t)i - 1;
+        while (j >= 0 && samples[j] > key) {
+            samples[j + 1] = samples[j];
+            j--;
+        }
+        samples[j + 1] = key;
+    }
+    uint16_t med_mv = samples[valid_n / 2U];
+
+    /* Gentle 1/4 EMA on small fluctuations; snap immediately on USB plug/unplug (>=120 mV jump) */
+    if (g_ema_mv == 0U ||
+        (med_mv > g_ema_mv ? (med_mv - g_ema_mv) : (g_ema_mv - med_mv)) >= 120U) {
+        g_ema_mv = med_mv;
+    } else {
+        g_ema_mv = (uint16_t)(((uint32_t)g_ema_mv * 3U + (uint32_t)med_mv + 2U) / 4U);
     }
 
-    /* Xiao Round display voltage divider uses 100k / 100k -> multiply by 2 */
-    int32_t batt_mv = val_mv * 2;
-    if (batt_mv < 0) batt_mv = 0;
-
-    *voltage_mv = (uint16_t)batt_mv;
+    *voltage_mv = g_ema_mv;
 
     /* Piecewise-linear 21-point (5% SoC) resting LiPo OCV curve */
-    uint16_t soc_x10 = battery_mv_to_soc_x10((uint16_t)batt_mv);
+    uint16_t soc_x10 = battery_mv_to_soc_x10(g_ema_mv);
     *soc_pct = (uint8_t)((soc_x10 + 5U) / 10U);
 
     return 0;

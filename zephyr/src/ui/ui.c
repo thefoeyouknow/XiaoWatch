@@ -1044,7 +1044,7 @@ static void build_notif_tile(lv_obj_t *parent) {
     lv_obj_set_style_text_font(g_notif_sender_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(g_notif_sender_lbl, lv_color_hex(0x00E676), 0);
     lv_label_set_long_mode(g_notif_sender_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_notif_sender_lbl, 82);
+    lv_obj_set_size(g_notif_sender_lbl, 82, 16);
     lv_label_set_text(g_notif_sender_lbl, "CAUGHT UP");
     lv_obj_align(g_notif_sender_lbl, LV_ALIGN_LEFT_MID, 19, 0);
 
@@ -1054,13 +1054,13 @@ static void build_notif_tile(lv_obj_t *parent) {
     lv_label_set_text(g_notif_page_lbl, "");
     lv_obj_align(g_notif_page_lbl, LV_ALIGN_RIGHT_MID, -8, 0);
 
-    /* Full-Bleed Equator Typography (Frameless, Wider Than Old Box!) */
+    /* Full-Bleed Equator Typography (Strict 1-line title height prevents overlap with body!) */
     g_notif_title_lbl = lv_label_create(parent);
     lv_obj_set_style_text_font(g_notif_title_lbl, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(g_notif_title_lbl, lv_color_white(), 0);
     lv_obj_set_style_text_align(g_notif_title_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(g_notif_title_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_notif_title_lbl, 196);
+    lv_obj_set_size(g_notif_title_lbl, 196, 20);
     lv_label_set_text(g_notif_title_lbl, "No Active Alerts");
     lv_obj_align(g_notif_title_lbl, LV_ALIGN_TOP_MID, 0, 66);
 
@@ -2533,7 +2533,7 @@ static void build_weather_applet(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_wx_cond_lbl, lv_color_hex(0xD5E0F5), 0);
     lv_obj_set_style_text_align(g_wx_cond_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(g_wx_cond_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_wx_cond_lbl, 196);
+    lv_obj_set_size(g_wx_cond_lbl, 196, 18);
     lv_label_set_text(g_wx_cond_lbl, "Waiting for phone sync");
     lv_obj_align(g_wx_cond_lbl, LV_ALIGN_TOP_MID, 0, 102);
 
@@ -3039,7 +3039,7 @@ static void build_media_applet(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_med_track_lbl, lv_color_white(), 0);
     lv_obj_set_style_text_align(g_med_track_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(g_med_track_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_med_track_lbl, 194);
+    lv_obj_set_size(g_med_track_lbl, 194, 20);
     lv_label_set_text(g_med_track_lbl, "No Media Info");
     lv_obj_align(g_med_track_lbl, LV_ALIGN_TOP_MID, 0, 50);
 
@@ -3048,7 +3048,7 @@ static void build_media_applet(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_med_artist_lbl, lv_color_hex(0x8D9BB8), 0);
     lv_obj_set_style_text_align(g_med_artist_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(g_med_artist_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(g_med_artist_lbl, 180);
+    lv_obj_set_size(g_med_artist_lbl, 180, 16);
     lv_label_set_text(g_med_artist_lbl, "Play on phone");
     lv_obj_align(g_med_artist_lbl, LV_ALIGN_TOP_MID, 0, 72);
 
@@ -3957,7 +3957,7 @@ static void build_controls_tile(lv_obj_t *parent) {
         lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
         lv_obj_set_style_text_color(sub, lv_color_hex(0x8A9BB8), 0);
         lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(sub, 118);
+        lv_obj_set_size(sub, 118, 15);
         lv_label_set_text(sub, "");
         lv_obj_align(sub, LV_ALIGN_BOTTOM_LEFT, 44, -5);
         g_app_subs[i] = sub;
@@ -4155,26 +4155,26 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
 
     lv_color_t accent = notif_accent_for_sender(sender);
 
-    /* Full-circle translucent scrim on lv_layer_top() so the underlying dial softly shows through */
+    /* Full-circle dark scrim on lv_layer_top() so underlying dial never muddles text */
     notif_modal = lv_obj_create(lv_layer_top());
     lv_obj_set_size(notif_modal, 240, 240);
     lv_obj_set_pos(notif_modal, 0, 0);
     lv_obj_set_style_bg_color(notif_modal, lv_color_hex(0x04070F), 0);
-    lv_obj_set_style_bg_opa(notif_modal, 185, 0); /* ~72% translucent backdrop scrim */
+    lv_obj_set_style_bg_opa(notif_modal, 215, 0);
     lv_obj_set_style_border_width(notif_modal, 0, 0);
     lv_obj_set_style_radius(notif_modal, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_all(notif_modal, 0, 0);
     lv_obj_clear_flag(notif_modal, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(notif_modal, notif_dismiss_cb, LV_EVENT_CLICKED, NULL);
 
-    /* Centered round-pill frosted glass notification card */
+    /* Centered round-pill opaque notification card (zero background bleed-through) */
     lv_obj_t *sheet = lv_obj_create(notif_modal);
-    lv_obj_set_size(sheet, 198, 152);
+    lv_obj_set_size(sheet, 198, 154);
     lv_obj_center(sheet);
     lv_obj_set_style_bg_color(sheet, lv_color_hex(0x111C33), 0);
     lv_obj_set_style_bg_grad_color(sheet, lv_color_hex(0x09101F), 0);
     lv_obj_set_style_bg_grad_dir(sheet, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(sheet, 238, 0); /* Crisp yet subtly translucent glass sheet */
+    lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(sheet, accent, 0);
     lv_obj_set_style_border_width(sheet, 2, 0);
     lv_obj_set_style_radius(sheet, 28, 0);
@@ -4213,17 +4213,17 @@ void ui_show_notification(const char *sender, const char *title, const char *bod
     lv_obj_set_style_text_color(lbl_from, accent, 0);
     lv_obj_set_style_text_font(lbl_from, &lv_font_montserrat_12, 0);
     lv_label_set_long_mode(lbl_from, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(lbl_from, 120);
+    lv_obj_set_size(lbl_from, 120, 15);
     lv_label_set_text(lbl_from, from_buf);
     lv_obj_align(lbl_from, LV_ALIGN_LEFT_MID, 18, 0);
 
-    /* Title (1-line clipped) */
+    /* Title (strictly 1-line clipped so it NEVER wraps over body text!) */
     lv_obj_t *lbl_subj = lv_label_create(sheet);
     lv_obj_set_style_text_color(lbl_subj, lv_color_white(), 0);
     lv_obj_set_style_text_font(lbl_subj, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_align(lbl_subj, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(lbl_subj, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(lbl_subj, 174);
+    lv_obj_set_size(lbl_subj, 174, 18);
     lv_label_set_text(lbl_subj, (title && title[0]) ? title : src);
     lv_obj_align(lbl_subj, LV_ALIGN_TOP_MID, 0, 36);
 
@@ -4310,7 +4310,7 @@ void ui_refresh_call(void) {
     lv_obj_set_style_text_color(lbl_name, lv_color_white(), 0);
     lv_obj_set_style_text_align(lbl_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(lbl_name, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(lbl_name, 198);
+    lv_obj_set_size(lbl_name, 198, 24);
     lv_label_set_text(lbl_name, c.name[0] ? c.name : (c.number[0] ? c.number : "Unknown Caller"));
     lv_obj_align(lbl_name, LV_ALIGN_TOP_MID, 0, 74);
 

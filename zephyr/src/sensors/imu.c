@@ -60,7 +60,7 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 
 #define TAP_CFG_INTERRUPTS_EN 0x80 /* INTERRUPTS_ENABLE (bit 7) + slope filter (SLOPE_FDS=0) */
 #define WAKE_UP_DUR_1SAMPLE   0x20 /* WAKE_DUR = 1 (~38 ms at 26 Hz) for snappy wrist-lift trigger */
-#define WAKE_UP_THS_312MG     0x05 /* 5 * (4g / 64) = 312.5 mg slope threshold (catches smooth lifts) */
+#define WAKE_UP_THS_187MG     0x03 /* 3 * (4g / 64) = 187.5 mg slope threshold (catches gentle lifts) */
 #define MD1_CFG_INT1_WU       0x20 /* Route hardware Wake-Up interrupt to INT1 (P0.11) */
 
 #if DT_NODE_EXISTS(DT_NODELABEL(lsm6ds3tr_c))
@@ -135,7 +135,7 @@ int imu_init(void) {
     /* Configure Hardware Wrist-Wake Interrupt on INT1 (P0.11) */
     ret |= wr(REG_TAP_CFG, TAP_CFG_INTERRUPTS_EN);
     ret |= wr(REG_WAKE_UP_DUR, WAKE_UP_DUR_1SAMPLE);
-    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_312MG);
+    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_187MG);
     ret |= wr(REG_MD1_CFG, MD1_CFG_INT1_WU);
 
     if (ret != 0) {
@@ -249,46 +249,54 @@ bool imu_check_wake_gesture(void) {
     (void)i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src);
 
     /*
-     * Multi-point viewing-pose check (Z sign-agnostic):
-     * INT1 fires near the START of a wrist raise; a smooth lift takes 150-350 ms to finish
-     * rotating face-up. Sample at +100ms, +200ms, +300ms and wake as soon as the watch face
-     * enters a comfortable viewing angle (|az| >= 450 mg, within ~63 deg of horizontal)
-     * without being a flat motionless table bump or violent continuous swing.
+     * Orientation-aware wrist-raise qualifier (calibrated for XIAO Sense on Round Display):
+     *   The XIAO nRF52840 Sense mounts component-side-down behind the display glass, so:
+     *     - Display FACE-UP (viewing angle, 0..58 deg tilt): az is NEGATIVE (-520..-1000 mg)
+     *     - Display FACE-DOWN (inside sleeve / arm resting): az is POSITIVE (+300..+1000 mg)
+     *   This Z sign is invariant to left/right wrist or 180-deg strap rotation.
+     *
+     *   1. Capture initial pose (x0, y0, z0) immediately on INT1.
+     *   2. Sample up to 7 x 75 ms (525 ms total) to accommodate natural smooth wrist raises.
+     *   3. Strictly reject face-down (az > -520 mg) so sleeve/hanging motion NEVER wakes.
+     *   4. Wake immediately once rotated from tilted/down (z0 > -450) into face-up (az <= -520),
+     *      OR if already somewhat face-up, require deliberate shift (>= 300 mg) settling face-up.
      */
-    int16_t prev_x = 0, prev_y = 0, prev_z = 0;
+    int16_t x0 = 0, y0 = 0, z0 = 0;
+    bool have_init = (imu_read_accel_mg(&x0, &y0, &z0) == 0);
+    int16_t prev_x = x0, prev_y = y0, prev_z = z0;
     int32_t last_delta = 0;
-    bool have_prev = false;
     bool qualified = false;
 
-    for (int step = 0; step < 3; step++) {
-        k_msleep(100);
+    for (int step = 0; step < 7; step++) {
+        k_msleep(75);
         int16_t ax = 0, ay = 0, az = 0;
         if (imu_read_accel_mg(&ax, &ay, &az) != 0) {
             break;
         }
-        int32_t delta = have_prev
-                            ? (abs(ax - prev_x) + abs(ay - prev_y) + abs(az - prev_z))
-                            : 0;
-        bool in_viewing_pose = (abs(az) >= 450);
-        bool flat_table_bump = (have_prev && abs(ax) < 150 && abs(ay) < 150 &&
-                                abs(az) > 850 && delta < 120);
-        bool violent_swing   = (have_prev && delta > 1200);
+        int32_t step_delta = have_init
+                                 ? (abs(ax - prev_x) + abs(ay - prev_y) + abs(az - prev_z))
+                                 : 0;
+        int32_t net_shift = have_init
+                                ? (abs(ax - x0) + abs(ay - y0) + abs(az - z0))
+                                : 0;
 
-        if (in_viewing_pose && !flat_table_bump && !violent_swing) {
-            /* On sample 0 (+100ms), verify it's not a motionless flat table before waking */
-            if (step == 0 && abs(ax) < 150 && abs(ay) < 150 && abs(az) > 850) {
-                prev_x = ax; prev_y = ay; prev_z = az; have_prev = true;
-                continue;
+        bool face_up = (az <= -520); /* Strictly face-UP (within ~58 deg of horizontal) */
+        bool violent_swing = (step_delta > 750);
+
+        if (face_up && !violent_swing) {
+            bool rotated_up = (!have_init || z0 > -450);
+            bool deliberate_check = (have_init && z0 <= -450 &&
+                                     az <= -600 && net_shift >= 300 && step_delta <= 420);
+            if (rotated_up || deliberate_check) {
+                prev_x = ax; prev_y = ay; prev_z = az; last_delta = step_delta;
+                qualified = true;
+                break;
             }
-            prev_x = ax; prev_y = ay; prev_z = az; last_delta = delta;
-            qualified = true;
-            break;
         }
         prev_x = ax;
         prev_y = ay;
         prev_z = az;
-        last_delta = delta;
-        have_prev = true;
+        last_delta = step_delta;
     }
 
     if (!qualified) {
@@ -299,7 +307,8 @@ bool imu_check_wake_gesture(void) {
         return false;
     }
 
-    LOG_INF("[IMU] Wake qualified (x=%d y=%d z=%d d=%d)", prev_x, prev_y, prev_z, last_delta);
+    LOG_INF("[IMU] Wake qualified (z0=%d -> x=%d y=%d z=%d d=%d)",
+            z0, prev_x, prev_y, prev_z, last_delta);
     return true;
 #else
     return false;
