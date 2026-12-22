@@ -116,23 +116,43 @@ static void enqueue_daily_rollup_locked(uint16_t dc, uint32_t total_steps_val, u
 
     uint32_t hr_sum[24] = {0};
     uint8_t active_slots = 0U;
-    uint16_t end_mv = last_batt_mv;
-    uint8_t end_pct = last_batt_pct;
+    uint8_t valid_slots = 0U;
+    uint16_t end_mv = (last_charging || last_batt_mv > 4350U) ? 0U : last_batt_mv;
+    uint8_t end_pct = end_mv > 0U ? last_batt_pct : 0U;
+    uint16_t fallback_mv = (last_batt_mv <= 4350U) ? last_batt_mv : 0U;
+    uint8_t fallback_pct = last_batt_pct;
+    int last_uncharged_slot = -1;
     int last_slot_seen = -1;
 
     for (uint8_t s = 0U; s < HEALTH_SLOTS_PER_DAY; s++) {
         const health_bucket_t *b = &buckets[s];
         if (b->date_code == dc && (b->flags & HEALTH_FLAG_VALID)) {
+            valid_slots++;
             if (b->steps > 0U) {
                 active_slots++;
                 hr_sum[s / 6U] += b->steps;
             }
             if ((int)s > last_slot_seen && (b->batt_mv > 0U || b->batt_pct > 0U)) {
                 last_slot_seen = (int)s;
-                if (b->batt_mv > 0U) end_mv = b->batt_mv;
-                if (b->batt_pct > 0U) end_pct = b->batt_pct;
+                if (b->batt_mv >= 2500U && b->batt_mv <= 4350U) fallback_mv = b->batt_mv;
+                if (b->batt_pct > 0U) fallback_pct = b->batt_pct;
+            }
+            if (!(b->flags & HEALTH_FLAG_CHARGING) && (int)s > last_uncharged_slot &&
+                b->batt_mv >= 2500U && b->batt_mv <= 4350U) {
+                last_uncharged_slot = (int)s;
+                end_mv = b->batt_mv;
+                end_pct = b->batt_pct;
             }
         }
+    }
+
+    if (valid_slots == 0U && total_steps_val == 0U) {
+        /* Skip phantom empty day rollups from pre-sync RTC transitions */
+        return;
+    }
+    if (end_mv == 0U) {
+        end_mv = fallback_mv;
+        if (end_pct == 0U) end_pct = fallback_pct;
     }
 
     uint8_t peak_hr = 0U;
@@ -244,6 +264,9 @@ uint8_t health_log_on_time(const struct tm *t, uint32_t step_goal) {
 }
 
 void health_log_on_battery(uint16_t batt_mv, uint8_t batt_pct, bool charging) {
+    if (batt_mv < 2500U || batt_mv > 4350U) {
+        return;
+    }
     k_mutex_lock(&hl_lock, K_FOREVER);
     last_batt_mv = batt_mv;
     last_batt_pct = batt_pct;

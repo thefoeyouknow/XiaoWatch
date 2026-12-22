@@ -118,11 +118,16 @@ int battery_read(uint16_t *voltage_mv, uint8_t *soc_pct) {
         }
         /* Xiao Round display voltage divider uses 100k / 100k -> multiply by 2 */
         int32_t mv = val_mv * 2;
-        if (mv < 0) mv = 0;
+        if (mv < 2500 || mv > 4350) {
+            continue;
+        }
         samples[valid_n++] = (uint16_t)mv;
         if (i < 4U) {
             k_msleep(1);
         }
+    }
+    if (valid_n == 0U) {
+        return -EIO;
     }
 
     /* Simple insertion sort for 5-sample median */

@@ -767,6 +767,13 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p3);
 
     battery_init();
+    {
+        uint16_t init_mv = 0;
+        uint8_t init_soc = 0;
+        if (battery_read(&init_mv, &init_soc) == 0) {
+            ws_set_battery(init_mv, init_soc, battery_is_charging());
+        }
+    }
     rtc_sync_init();
     imu_init();
 

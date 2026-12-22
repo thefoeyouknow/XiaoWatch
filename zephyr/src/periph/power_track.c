@@ -107,7 +107,7 @@ static void advance_hour_locked(int64_t new_hr, bool *need_save) {
 
 bool power_track_on_sample(const struct tm *t, uint16_t batt_mv,
                            bool charging, bool vbus_active, bool is_sleeping) {
-    if (batt_mv < 2500U || batt_mv > 5000U) {
+    if (batt_mv < 2500U || batt_mv > 4350U) {
         return false;
     }
 
@@ -145,8 +145,9 @@ bool power_track_on_sample(const struct tm *t, uint16_t batt_mv,
         if (now_ep > 0) {
             last_sleep_sample_epoch = now_ep;
         }
-    } else if (raw_soc_x10 > rested_soc_x10) {
-        /* Gentle upward recovery if terminal voltage rose back up */
+    } else if (!charging && raw_soc_x10 > rested_soc_x10 &&
+               (now_ep == 0 || now_ep >= settle_until_epoch)) {
+        /* Gentle upward recovery if terminal voltage rose back up after post-charge settle */
         rested_soc_x10 = (uint16_t)(((uint32_t)rested_soc_x10 * 3U + (uint32_t)raw_soc_x10 + 2U) / 4U);
     } else if (now_ep > 0 && last_sleep_sample_epoch > 0 && (now_ep - last_sleep_sample_epoch) > 600LL) {
         /* Always-on display mode (>10 min awake without sleep): gentle 1/8 EMA so active drain is still tracked */

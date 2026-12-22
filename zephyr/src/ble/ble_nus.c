@@ -45,8 +45,8 @@ static bool conn_is_slow = false;
                                        0x0320, /* 500 ms */ \
                                        0x03E8, /* 625 ms */ NULL)
 
-#define CONN_PARAM_AWAKE BT_LE_CONN_PARAM(40, 80, 2, 1000)
-#define CONN_PARAM_SLEEP BT_LE_CONN_PARAM(120, 160, 3, 1000)
+#define CONN_PARAM_AWAKE BT_LE_CONN_PARAM(40, 80, 1, 1500)
+#define CONN_PARAM_SLEEP BT_LE_CONN_PARAM(120, 160, 2, 2000)
 
 static void hello_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(hello_work, hello_work_fn);
@@ -204,13 +204,13 @@ static void conn_param_work_fn(struct k_work *work) {
         int err = bt_conn_le_param_update(conn, CONN_PARAM_SLEEP);
         if (err == 0 || err == -EALREADY) {
             conn_is_slow = true;
-            LOG_INF("[BLE] Sleep conn params (150-200ms, lat=3, to=10s)");
+            LOG_INF("[BLE] Sleep conn params (150-200ms, lat=2, to=20s)");
         }
     } else if (!target_slow && conn_is_slow) {
         int err = bt_conn_le_param_update(conn, CONN_PARAM_AWAKE);
         if (err == 0 || err == -EALREADY) {
             conn_is_slow = false;
-            LOG_INF("[BLE] Awake conn params (50-100ms, lat=2, to=10s)");
+            LOG_INF("[BLE] Awake conn params (50-100ms, lat=1, to=15s)");
         }
     }
 

@@ -1951,18 +1951,18 @@ static void build_activity_tile(lv_obj_t *parent) {
     lv_label_set_text(g_7d_pill_lbl, "Best: 0");
     lv_obj_center(g_7d_pill_lbl);
 
-    /* Top Segmented Capsule Switcher: [ Today | 24H | 7D ] with generous zero-gap touch zone */
+    /* Top Segmented Capsule Switcher: [ Today | 24H | 7D ] nudged down inside live touch zone */
     lv_obj_t *act_trough = lv_obj_create(parent);
-    lv_obj_set_size(act_trough, 150, 26);
-    lv_obj_align(act_trough, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_size(act_trough, 146, 26);
+    lv_obj_align(act_trough, LV_ALIGN_TOP_MID, 0, 28);
     lv_obj_add_style(act_trough, &style_trough, 0);
     lv_obj_clear_flag(act_trough, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(act_trough, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(act_trough, 10);
+    lv_obj_set_ext_click_area(act_trough, 12);
     lv_obj_add_event_cb(act_trough, act_trough_click_cb, LV_EVENT_CLICKED, NULL);
 
     g_act_seg_today = lv_btn_create(act_trough);
-    lv_obj_set_size(g_act_seg_today, 48, 20);
+    lv_obj_set_size(g_act_seg_today, 46, 20);
     lv_obj_set_pos(g_act_seg_today, 2, 2);
     lv_obj_set_style_radius(g_act_seg_today, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(g_act_seg_today, 0, 0);
@@ -1975,8 +1975,8 @@ static void build_activity_tile(lv_obj_t *parent) {
     lv_obj_center(l_td);
 
     g_act_seg_24h = lv_btn_create(act_trough);
-    lv_obj_set_size(g_act_seg_24h, 48, 20);
-    lv_obj_set_pos(g_act_seg_24h, 50, 2);
+    lv_obj_set_size(g_act_seg_24h, 46, 20);
+    lv_obj_set_pos(g_act_seg_24h, 49, 2);
     lv_obj_set_style_radius(g_act_seg_24h, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(g_act_seg_24h, 0, 0);
     lv_obj_set_style_shadow_width(g_act_seg_24h, 0, 0);
@@ -1988,8 +1988,8 @@ static void build_activity_tile(lv_obj_t *parent) {
     lv_obj_center(l_24);
 
     g_act_seg_7d = lv_btn_create(act_trough);
-    lv_obj_set_size(g_act_seg_7d, 48, 20);
-    lv_obj_set_pos(g_act_seg_7d, 98, 2);
+    lv_obj_set_size(g_act_seg_7d, 46, 20);
+    lv_obj_set_pos(g_act_seg_7d, 96, 2);
     lv_obj_set_style_radius(g_act_seg_7d, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(g_act_seg_7d, 0, 0);
     lv_obj_set_style_shadow_width(g_act_seg_7d, 0, 0);
@@ -2548,14 +2548,14 @@ static void build_settings_tile(lv_obj_t *parent) {
     lv_label_set_text(lbl_now, "Now");
     lv_obj_set_pos(lbl_now, 155, 186);
 
-    /* Shared Top Segmented Capsule Switcher: [ Config | Power ] with generous zero-gap touch zone */
+    /* Shared Top Segmented Capsule Switcher: [ Config | Power ] nudged down inside live touch zone */
     lv_obj_t *set_trough = lv_obj_create(parent);
     lv_obj_set_size(set_trough, 132, 26);
-    lv_obj_align(set_trough, LV_ALIGN_TOP_MID, 0, 22);
+    lv_obj_align(set_trough, LV_ALIGN_TOP_MID, 0, 26);
     lv_obj_add_style(set_trough, &style_trough, 0);
     lv_obj_clear_flag(set_trough, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(set_trough, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(set_trough, 10);
+    lv_obj_set_ext_click_area(set_trough, 12);
     lv_obj_add_event_cb(set_trough, set_trough_click_cb, LV_EVENT_CLICKED, NULL);
 
     g_set_seg_cfg = lv_btn_create(set_trough);
@@ -3288,26 +3288,7 @@ static void build_alarm_edit_view(lv_obj_t *parent, uint8_t idx) {
     lv_obj_set_style_text_letter_space(title, 2, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFF7043), 0);
     lv_label_set_text(title, hdr);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, -26, 22);
-
-    /* Compact Ring Preview Button */
-    lv_obj_t *btn_tst = lv_btn_create(parent);
-    lv_obj_set_size(btn_tst, 46, 20);
-    lv_obj_align(btn_tst, LV_ALIGN_TOP_MID, 40, 19);
-    lv_obj_set_style_bg_color(btn_tst, lv_color_hex(0x2E1A16), 0);
-    lv_obj_set_style_bg_opa(btn_tst, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(btn_tst, lv_color_hex(0xFF7043), 0);
-    lv_obj_set_style_border_width(btn_tst, 1, 0);
-    lv_obj_set_style_radius(btn_tst, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_shadow_width(btn_tst, 0, 0);
-    lv_obj_set_style_pad_all(btn_tst, 0, 0);
-    lv_obj_set_ext_click_area(btn_tst, 6);
-    lv_obj_add_event_cb(btn_tst, alm_test_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *lt = lv_label_create(btn_tst);
-    lv_obj_set_style_text_font(lt, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(lt, lv_color_hex(0xFFAB91), 0);
-    lv_label_set_text(lt, "Test");
-    lv_obj_center(lt);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 22);
 
     /* Hour & Minute + / - Steppers */
     static const int16_t col_x[2] = { 56, 134 };
@@ -3373,10 +3354,10 @@ static void build_alarm_edit_view(lv_obj_t *parent, uint8_t idx) {
     lv_obj_set_style_text_color(g_alm_ed_ampm_lbl, lv_color_hex(0xFFB300), 0);
     lv_obj_set_pos(g_alm_ed_ampm_lbl, 189, 95);
 
-    /* Repeat & Save Row */
+    /* Repeat | Test | Save Row (all placed safely below upper dead crescent) */
     g_alm_ed_rep_btn = lv_btn_create(parent);
-    lv_obj_set_size(g_alm_ed_rep_btn, 72, 28);
-    lv_obj_set_pos(g_alm_ed_rep_btn, 44, 162);
+    lv_obj_set_size(g_alm_ed_rep_btn, 62, 28);
+    lv_obj_set_pos(g_alm_ed_rep_btn, 26, 162);
     apply_btn_polish(g_alm_ed_rep_btn);
     lv_obj_set_style_border_width(g_alm_ed_rep_btn, 1, 0);
     lv_obj_set_style_radius(g_alm_ed_rep_btn, LV_RADIUS_CIRCLE, 0);
@@ -3385,9 +3366,25 @@ static void build_alarm_edit_view(lv_obj_t *parent, uint8_t idx) {
     lv_obj_set_style_text_font(g_alm_ed_rep_lbl, &lv_font_montserrat_12, 0);
     lv_obj_center(g_alm_ed_rep_lbl);
 
+    lv_obj_t *btn_tst = lv_btn_create(parent);
+    lv_obj_set_size(btn_tst, 52, 28);
+    lv_obj_set_pos(btn_tst, 94, 162);
+    apply_btn_polish(btn_tst);
+    lv_obj_set_style_bg_color(btn_tst, lv_color_hex(0x2E1A16), 0);
+    lv_obj_set_style_bg_grad_color(btn_tst, lv_color_hex(0x1C0E0C), 0);
+    lv_obj_set_style_border_color(btn_tst, lv_color_hex(0xFF7043), 0);
+    lv_obj_set_style_border_width(btn_tst, 1, 0);
+    lv_obj_set_style_radius(btn_tst, LV_RADIUS_CIRCLE, 0);
+    lv_obj_add_event_cb(btn_tst, alm_test_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lt = lv_label_create(btn_tst);
+    lv_obj_set_style_text_font(lt, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lt, lv_color_hex(0xFFAB91), 0);
+    lv_label_set_text(lt, "Test");
+    lv_obj_center(lt);
+
     lv_obj_t *btn_save = lv_btn_create(parent);
-    lv_obj_set_size(btn_save, 72, 28);
-    lv_obj_set_pos(btn_save, 124, 162);
+    lv_obj_set_size(btn_save, 62, 28);
+    lv_obj_set_pos(btn_save, 152, 162);
     apply_btn_polish(btn_save);
     lv_obj_set_style_bg_color(btn_save, lv_color_hex(0x103626), 0);
     lv_obj_set_style_bg_grad_color(btn_save, lv_color_hex(0x0A2419), 0);
@@ -4039,15 +4036,15 @@ static void build_slot_applet(lv_obj_t *parent) {
     lv_label_set_text(title, "SLOT & HAPTICS");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 22);
 
-    /* Row 1: Slot Mode Switcher (SD+USB vs uSonic) */
+    /* Row 1: Slot Mode Switcher (SD+USB vs uSonic), slightly narrower/lower to clear 1:30 dead rim */
     lv_obj_t *slot_trough = lv_obj_create(parent);
-    lv_obj_set_size(slot_trough, 186, 30);
-    lv_obj_align(slot_trough, LV_ALIGN_TOP_MID, 0, 48);
+    lv_obj_set_size(slot_trough, 168, 28);
+    lv_obj_align(slot_trough, LV_ALIGN_TOP_MID, 0, 52);
     lv_obj_add_style(slot_trough, &style_trough, 0);
     lv_obj_clear_flag(slot_trough, LV_OBJ_FLAG_SCROLLABLE);
 
     g_btn_slot_sd = lv_btn_create(slot_trough);
-    lv_obj_set_size(g_btn_slot_sd, 89, 24);
+    lv_obj_set_size(g_btn_slot_sd, 80, 22);
     lv_obj_set_pos(g_btn_slot_sd, 3, 2);
     lv_obj_set_style_border_width(g_btn_slot_sd, 0, 0);
     lv_obj_set_style_shadow_width(g_btn_slot_sd, 0, 0);
@@ -4061,8 +4058,8 @@ static void build_slot_applet(lv_obj_t *parent) {
     lv_obj_center(l_sd);
 
     g_btn_slot_usonic = lv_btn_create(slot_trough);
-    lv_obj_set_size(g_btn_slot_usonic, 89, 24);
-    lv_obj_set_pos(g_btn_slot_usonic, 93, 2);
+    lv_obj_set_size(g_btn_slot_usonic, 80, 22);
+    lv_obj_set_pos(g_btn_slot_usonic, 84, 2);
     lv_obj_set_style_border_width(g_btn_slot_usonic, 0, 0);
     lv_obj_set_style_shadow_width(g_btn_slot_usonic, 0, 0);
     lv_obj_set_style_radius(g_btn_slot_usonic, LV_RADIUS_CIRCLE, 0);
