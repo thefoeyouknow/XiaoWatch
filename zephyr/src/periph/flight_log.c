@@ -127,7 +127,7 @@ void flight_log_wdt_feed(void) {
 /* ============================================================================
  * RAM Staging Buffer & Exclusive FatFS (/SD:/WATCH.LOG) Flush
  * ============================================================================ */
-#define FL_BUF_SIZE       2048U
+#define FL_BUF_SIZE       3072U
 #define FL_MAX_FILE_BYTES (512U * 1024U)
 #define FL_MOUNT_POINT    "/SD:"
 #define FL_LOG_PATH       "/SD:/WATCH.LOG"
@@ -368,4 +368,35 @@ void flight_log_usb_release(void) {
     k_mutex_lock(&fl_sd_lock, K_FOREVER);
     atomic_set(&usb_owns_sd, 0);
     k_mutex_unlock(&fl_sd_lock);
+}
+
+int flight_log_sd_exec(flight_sd_op_t op, void *ctx) {
+    if (!op) {
+        return -EINVAL;
+    }
+    if (slot_mode_get_active() != SLOT_MODE_SD_CARD) {
+        return -ENODEV;
+    }
+    if (atomic_get(&usb_owns_sd) != 0) {
+        return -EBUSY;
+    }
+    if (!slot_mode_is_sd_ready(NULL)) {
+        return -ENODEV;
+    }
+
+    k_mutex_lock(&fl_sd_lock, K_FOREVER);
+    if (atomic_get(&usb_owns_sd) != 0) {
+        k_mutex_unlock(&fl_sd_lock);
+        return -EBUSY;
+    }
+
+    int rc = fs_mount(&sd_mnt);
+    if (rc == 0) {
+        rc = op(ctx);
+        (void)fs_unmount(&sd_mnt);
+    } else {
+        LOG_WRN("[FL] sd_exec fs_mount failed (%d)", rc);
+    }
+    k_mutex_unlock(&fl_sd_lock);
+    return rc;
 }

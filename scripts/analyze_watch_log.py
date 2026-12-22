@@ -16,8 +16,14 @@ import sys
 
 
 def parse_sessions(path):
+    lines = []
+    if os.path.basename(path).upper() == "WATCH.LOG":
+        old_path = os.path.join(os.path.dirname(path), "WATCH.OLD")
+        if os.path.exists(old_path):
+            with open(old_path, "r", errors="replace") as f:
+                lines.extend(f.read().splitlines())
     with open(path, "r", errors="replace") as f:
-        lines = f.read().splitlines()
+        lines.extend(f.read().splitlines())
     sessions, cur = [], []
     for ln in lines:
         if "=== BOOT #" in ln:
@@ -183,6 +189,69 @@ def analyze_session(idx, sess):
                 f"    {st[0][1]}->{st[-1][1]} ({dt_h:4.2f}h, {len(st):3d} HBs, ble={ble_pct:3.0f}%): "
                 f"{st[0][3]}mV({st[0][4]}%) -> {st[-1][3]}mV({st[-1][4]}%) | "
                 f"{dmv:+d}mV ({dmv / dt_h:+.1f}mV/h), {dpct:+d}% ({dpct / dt_h:+.2f}%/h)"
+            )
+
+    # Unplugged battery segments (>=1h) tracking USB detached -> next USB attached / end
+    segments = []
+    cur_seg = None
+    for ln in sess:
+        m_seg = re.search(r"\[(\d\d:\d\d:\d\d|--:--:--) \+(\d+)s\] (.*)", ln)
+        if not m_seg:
+            continue
+        tod, up, msg = m_seg.group(1), int(m_seg.group(2)), m_seg.group(3)
+        if "USB detached" in msg:
+            cur_seg = {
+                "start_up": up,
+                "start_tod": tod,
+                "samples": [],
+                "imu": 0,
+                "tch": 0,
+                "ble_d": 0,
+            }
+            segments.append(cur_seg)
+        elif "USB attached" in msg and cur_seg is not None:
+            cur_seg["end_up"] = up
+            cur_seg["end_tod"] = tod
+            cur_seg = None
+        elif cur_seg is not None:
+            if msg.startswith("WAKE (imu)"):
+                cur_seg["imu"] += 1
+            elif msg.startswith("WAKE (touch)"):
+                cur_seg["tch"] += 1
+            elif "BLE disconnected" in msg:
+                cur_seg["ble_d"] += 1
+            if msg.startswith("SLEEP_HB") or msg.startswith("SLEEP enter"):
+                mb = re.search(r"batt=(\d+)mV\((\d+)%\)", msg)
+                if mb:
+                    cur_seg["samples"].append((up, tod, int(mb.group(1)), int(mb.group(2))))
+
+    long_segs = []
+    for sg in segments:
+        end_up = sg.get("end_up", sg["samples"][-1][0] if sg["samples"] else sg["start_up"])
+        dur_h = (end_up - sg["start_up"]) / 3600.0
+        if dur_h >= 1.0 and len(sg["samples"]) >= 2:
+            long_segs.append((sg, dur_h))
+
+    if long_segs:
+        print("  Unplugged battery segments (>=1h):")
+        for sg, dur_h in long_segs:
+            settled = [x for x in sg["samples"] if x[0] >= sg["start_up"] + 600]
+            if len(settled) < 2:
+                settled = sg["samples"]
+            a, b = settled[0], settled[-1]
+            span_h = (b[0] - a[0]) / 3600.0
+            if span_h <= 0:
+                continue
+            dmv = a[2] - b[2]
+            dpct = a[3] - b[3]
+            rate = dpct / span_h
+            proj = f"~{(100.0 / rate / 24.0):.2f}d" if rate > 0 else "n/a"
+            etod = sg.get("end_tod", b[1])
+            print(
+                f"    {sg['start_tod']}->{etod} ({dur_h:5.2f}h, settled {span_h:5.2f}h): "
+                f"{a[2]}mV({a[3]}%) -> {b[2]}mV({b[3]}%) | "
+                f"{rate:.2f}%/h ({dmv / span_h:.1f}mV/h, {proj}) | "
+                f"imu={sg['imu']} ({sg['imu'] / dur_h:.1f}/h), tch={sg['tch']}, ble_d={sg['ble_d']}"
             )
 
 

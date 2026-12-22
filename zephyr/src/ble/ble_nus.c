@@ -25,6 +25,7 @@ static struct bt_uuid_128 nus_rx_uuid = BT_UUID_INIT_128(BT_UUID_NUS_RX_VAL);
 static struct bt_uuid_128 nus_tx_uuid = BT_UUID_INIT_128(BT_UUID_NUS_TX_VAL);
 
 static struct bt_conn *current_conn = NULL;
+static K_MUTEX_DEFINE(ble_conn_lock);
 static ble_nus_received_cb_t on_rx_callback = NULL;
 static bool notify_enabled = false;
 static bool is_low_power_adv = false;
@@ -32,6 +33,8 @@ static bool applied_low_power_adv = false;
 static bool adv_stopped_for_conn = false;
 static atomic_t suppress_recycled = ATOMIC_INIT(0);
 static bool bt_ready = false;
+static bool ble_user_enabled = true;
+static bool conn_is_slow = false;
 
 /* Fast advertising (100-150ms) when awake; Slow advertising (500-625ms) when sleeping */
 #define ADV_PARAM_FAST BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE, \
@@ -42,10 +45,15 @@ static bool bt_ready = false;
                                        0x0320, /* 500 ms */ \
                                        0x03E8, /* 625 ms */ NULL)
 
+#define CONN_PARAM_AWAKE BT_LE_CONN_PARAM(40, 80, 2, 1000)
+#define CONN_PARAM_SLEEP BT_LE_CONN_PARAM(120, 160, 3, 1000)
+
 static void hello_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(hello_work, hello_work_fn);
 static void adv_work_fn(struct k_work *work);
-static K_WORK_DEFINE(adv_work, adv_work_fn);
+static K_WORK_DELAYABLE_DEFINE(adv_work, adv_work_fn);
+static void conn_param_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(conn_param_work, conn_param_work_fn);
 
 static void nus_ccc_cfg_changed(const struct bt_gatt_attr *attr, uint16_t value) {
     notify_enabled = (value == BT_GATT_CCC_NOTIFY);
@@ -85,19 +93,33 @@ static void connected(struct bt_conn *conn, uint8_t err) {
         LOG_ERR("BLE connection failed (err %u)", err);
         return;
     }
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
     current_conn = bt_conn_ref(conn);
+    conn_is_slow = false;
+    bool sleeping_now = is_low_power_adv;
+    k_mutex_unlock(&ble_conn_lock);
+    k_work_cancel_delayable(&adv_work);
+    if (sleeping_now) {
+        /* Re-arm sleep connection params when reconnecting mid-sleep (e.g. overnight) */
+        k_work_reschedule(&conn_param_work, K_SECONDS(30));
+    }
     ws_set_ble(true);
     LOG_INF("BLE connected");
     flight_log_printf("BLE connected");
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason) {
+    ARG_UNUSED(conn);
     LOG_INF("BLE disconnected (reason 0x%02x)", reason);
     flight_log_printf("BLE disconnected (0x%02x)", reason);
+    k_work_cancel_delayable(&conn_param_work);
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
     if (current_conn) {
         bt_conn_unref(current_conn);
         current_conn = NULL;
     }
+    conn_is_slow = false;
+    k_mutex_unlock(&ble_conn_lock);
     adv_stopped_for_conn = true;
     notify_enabled = false;
     ws_set_ble(false);
@@ -113,8 +135,8 @@ static void recycled(void) {
     if (atomic_get(&suppress_recycled)) {
         return;
     }
-    if (bt_ready && current_conn == NULL && adv_stopped_for_conn) {
-        k_work_submit(&adv_work);
+    if (bt_ready && ble_user_enabled && current_conn == NULL && adv_stopped_for_conn) {
+        k_work_reschedule(&adv_work, K_NO_WAIT);
     }
 }
 
@@ -163,9 +185,41 @@ static const struct bt_data sd[] = {
     BT_DATA(BT_DATA_NAME_COMPLETE, CONFIG_BT_DEVICE_NAME, sizeof(CONFIG_BT_DEVICE_NAME) - 1),
 };
 
+static void conn_param_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+    struct bt_conn *conn = NULL;
+    bool target_slow = is_low_power_adv;
+
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
+    if (current_conn != NULL) {
+        conn = bt_conn_ref(current_conn);
+    }
+    k_mutex_unlock(&ble_conn_lock);
+
+    if (!conn) {
+        return;
+    }
+
+    if (target_slow && !conn_is_slow) {
+        int err = bt_conn_le_param_update(conn, CONN_PARAM_SLEEP);
+        if (err == 0 || err == -EALREADY) {
+            conn_is_slow = true;
+            LOG_INF("[BLE] Sleep conn params (150-200ms, lat=3, to=10s)");
+        }
+    } else if (!target_slow && conn_is_slow) {
+        int err = bt_conn_le_param_update(conn, CONN_PARAM_AWAKE);
+        if (err == 0 || err == -EALREADY) {
+            conn_is_slow = false;
+            LOG_INF("[BLE] Awake conn params (50-100ms, lat=2, to=10s)");
+        }
+    }
+
+    bt_conn_unref(conn);
+}
+
 static void adv_work_fn(struct k_work *work) {
     ARG_UNUSED(work);
-    if (!bt_ready || current_conn != NULL) {
+    if (!bt_ready || !ble_user_enabled || current_conn != NULL) {
         return;
     }
 
@@ -200,7 +254,10 @@ static void adv_work_fn(struct k_work *work) {
         LOG_INF("[BLE] Advertising %s (%s ms)",
                 target_low ? "low-power" : "fast",
                 target_low ? "500-625" : "100-150");
-    } else if (err != -ENOMEM) {
+    } else if (err == -ENOMEM) {
+        /* Conn slot may still be freeing briefly after disconnect: retry once settled */
+        k_work_reschedule(&adv_work, K_MSEC(200));
+    } else {
         LOG_ERR("Advertising start failed (err %d)", err);
     }
 }
@@ -210,12 +267,74 @@ void ble_nus_set_low_power_adv(bool low_power) {
         return;
     }
     is_low_power_adv = low_power;
-    if (bt_ready && current_conn == NULL) {
-        k_work_submit(&adv_work);
+    if (!bt_ready) {
+        return;
+    }
+
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
+    bool has_conn = (current_conn != NULL);
+    bool slow_now = conn_is_slow;
+    k_mutex_unlock(&ble_conn_lock);
+
+    if (has_conn) {
+        if (low_power) {
+            /* Relax connection parameters only after 30s undisturbed sleep */
+            k_work_reschedule(&conn_param_work, K_SECONDS(30));
+        } else {
+            k_work_cancel_delayable(&conn_param_work);
+            if (slow_now) {
+                k_work_reschedule(&conn_param_work, K_NO_WAIT);
+            }
+        }
+    } else if (ble_user_enabled) {
+        k_work_reschedule(&adv_work, K_NO_WAIT);
     }
 }
 
+void ble_nus_set_enabled(bool enable) {
+    ws_set_ble_enabled(enable);
+    if (!enable) {
+        ble_user_enabled = false;
+        k_work_cancel_delayable(&hello_work);
+        k_work_cancel_delayable(&conn_param_work);
+        k_work_cancel_delayable(&adv_work);
+
+        struct bt_conn *c = NULL;
+        k_mutex_lock(&ble_conn_lock, K_FOREVER);
+        if (current_conn != NULL) {
+            c = bt_conn_ref(current_conn);
+        }
+        k_mutex_unlock(&ble_conn_lock);
+
+        if (c) {
+            (void)bt_conn_disconnect(c, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+            bt_conn_unref(c);
+        }
+
+        if (bt_ready) {
+            atomic_set(&suppress_recycled, 1);
+            (void)bt_le_adv_stop();
+            atomic_set(&suppress_recycled, 0);
+            adv_stopped_for_conn = true;
+        }
+        LOG_INF("[BLE] Radio disabled by user");
+        flight_log_printf("BLE disabled");
+    } else {
+        ble_user_enabled = true;
+        if (bt_ready && current_conn == NULL) {
+            k_work_reschedule(&adv_work, K_NO_WAIT);
+        }
+        LOG_INF("[BLE] Radio enabled by user");
+        flight_log_printf("BLE enabled");
+    }
+}
+
+bool ble_nus_is_enabled(void) {
+    return ble_user_enabled;
+}
+
 static void hello_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
     watch_state_t s;
     ws_get(&s);
     gadgetbridge_tx_version();
@@ -225,6 +344,7 @@ static void hello_work_fn(struct k_work *work) {
 
 int ble_nus_init(ble_nus_received_cb_t rx_callback) {
     on_rx_callback = rx_callback;
+    ble_user_enabled = ws_get_ble_enabled();
 
     int err = bt_conn_auth_cb_register(&auth_callbacks);
     if (err) {
@@ -243,33 +363,51 @@ int ble_nus_init(ble_nus_received_cb_t rx_callback) {
     bt_ready = true;
     LOG_INF("Bluetooth initialized");
 
-    err = bt_le_adv_start(ADV_PARAM_FAST, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
-    if (err) {
-        LOG_ERR("Advertising failed to start (err %d)", err);
-        return err;
+    if (ble_user_enabled) {
+        err = bt_le_adv_start(ADV_PARAM_FAST, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
+        if (err) {
+            LOG_ERR("Advertising failed to start (err %d)", err);
+            return err;
+        }
+        LOG_INF("Advertising started as '%s'", CONFIG_BT_DEVICE_NAME);
+    } else {
+        adv_stopped_for_conn = true;
+        LOG_INF("BLE radio initialized OFF (persisted preference)");
     }
-    LOG_INF("Advertising started as '%s'", CONFIG_BT_DEVICE_NAME);
     return 0;
 }
 
 int ble_nus_send(const uint8_t *data, size_t len) {
-    if (!current_conn || !notify_enabled) {
+    struct bt_conn *c = NULL;
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
+    if (current_conn && notify_enabled) {
+        c = bt_conn_ref(current_conn);
+    }
+    k_mutex_unlock(&ble_conn_lock);
+    if (!c) {
         return -ENOTCONN;
     }
     /* Split into ATT-MTU sized chunks (MTU - 3 byte ATT header) */
-    uint16_t chunk = bt_gatt_get_mtu(current_conn) - 3;
+    uint16_t chunk = bt_gatt_get_mtu(c) - 3;
     if (chunk < 20) chunk = 20;
     while (len > 0) {
         uint16_t n = (len > chunk) ? chunk : (uint16_t)len;
-        int err = bt_gatt_notify(current_conn, &nus_svc.attrs[1], data, n);
-        if (err) return err;
+        int err = bt_gatt_notify(c, &nus_svc.attrs[1], data, n);
+        if (err) {
+            bt_conn_unref(c);
+            return err;
+        }
         data += n;
         len -= n;
         if (len > 0) k_msleep(20);
     }
+    bt_conn_unref(c);
     return 0;
 }
 
 bool ble_nus_is_connected(void) {
-    return (current_conn != NULL);
+    k_mutex_lock(&ble_conn_lock, K_FOREVER);
+    bool conn = (current_conn != NULL);
+    k_mutex_unlock(&ble_conn_lock);
+    return conn;
 }

@@ -42,6 +42,7 @@ typedef struct {
     uint8_t watch_face;         /* 0 = Pilot, 1 = Digital, 2 = Orbital */
     uint8_t slot_mode;          /* 0 = SD Card + USB MSC, 1 = uSonicSD */
     uint8_t alert_mode;         /* 0 = Haptic+Audio, 1 = Haptic Only, 2 = Silent */
+    bool ble_enabled;           /* User BLE radio toggle (persisted via xw/cfg) */
 } watch_state_t;
 
 void ws_get(watch_state_t *out);
@@ -78,12 +79,15 @@ uint8_t ws_get_slot_mode(void);
 void ws_set_slot_mode(uint8_t mode);
 uint8_t ws_get_alert_mode(void);
 void ws_set_alert_mode(uint8_t mode);
+bool ws_get_ble_enabled(void);
+void ws_set_ble_enabled(bool en);
 
 /* Boot-time restore from NVS (does not re-trigger NVS save) */
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
                           uint8_t brightness_pct, uint32_t sleep_timeout_sec,
                           bool time_format_12h, bool wrist_wake_en,
-                          uint32_t step_goal, uint8_t alert_mode);
+                          uint32_t step_goal, uint8_t alert_mode,
+                          bool ble_enabled);
 
 /* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <zephyr/device.h>
 #include <lvgl.h>
 
 #ifdef __cplusplus
@@ -27,10 +28,16 @@ void ui_refresh_media(void);
 void ui_refresh_call(void);
 void ui_refresh_alarm(void);
 void ui_navigate_to(lv_obj_t *target);
+void ui_return_home_instant(void);
+bool ui_is_photo_active(void);
+bool ui_consume_photo_draw_req(void);
+void ui_draw_active_photo(const struct device *disp);
 bool ui_is_sliding(void);
 bool ui_is_touch_pressed(void);
-void ui_touch_flush(void);
+bool ui_touch_flush(void);
 void ui_touch_enable_wake_irq(bool enable);
+bool ui_consume_touch_wake_pending(void);
+bool ui_consume_touch_had_pts(void);
 
 #ifdef __cplusplus
 }

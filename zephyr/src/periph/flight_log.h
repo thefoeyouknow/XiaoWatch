@@ -62,6 +62,14 @@ void flight_log_usb_acquire(void);
 /* Call AFTER usbd_disable() on VBUS_REMOVED: re-allow battery FatFS flushes. */
 void flight_log_usb_release(void);
 
+/*
+ * Run a short synchronous FatFS operation against the shared /SD: mount under fl_sd_lock.
+ * Reuses the single FATFS volume (zero extra static RAM) and respects USB MSC ownership.
+ * Returns -EBUSY if USB owns the SD card, -ENODEV in uSonicSD mode or if no SD card is ready.
+ */
+typedef int (*flight_sd_op_t)(void *ctx);
+int flight_log_sd_exec(flight_sd_op_t op, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

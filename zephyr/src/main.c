@@ -8,6 +8,7 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/version.h>
+#include <stdlib.h>
 #include <nrfx.h>
 #include <lvgl.h>
 
@@ -62,8 +63,8 @@ static void suspend_unused_peripherals(void) {
 }
 
 static void backlight_set_pct(uint8_t pct) {
-    if (pct > 100) {
-        pct = 100;
+    if (pct > 100U) {
+        pct = 100U;
     }
     if (pct == current_bl_pct) {
         return;
@@ -71,40 +72,74 @@ static void backlight_set_pct(uint8_t pct) {
     current_bl_pct = pct;
 
     if (use_pwm_bl) {
-        if (pct == 0) {
+        if (pct == 0U) {
             /* Duty 0%: pwm_nrfx_set_cycles sets pin LOW and stops PWM peripheral (0 uA) */
             pwm_set_pulse_dt(&bl_pwm, 0);
             return;
         }
 
         /*
-         * Map percentage to discrete duty cycle steps for smooth visual dimming.
-         * Keep duty_pct strictly in 20..99 so 0 < pulse < period is always true.
+         * Smooth piecewise-linear gamma map (1..100% -> 3..99% PWM duty):
+         * preserves exact user presets (25->20%, 50->45%, 75->75%, 100->99%)
+         * while allowing silky continuous fade-in, fade-out, and pre-sleep dimming.
          */
-        uint32_t duty_pct = pct;
-        if (pct <= 25) {
-            duty_pct = 20;
-        } else if (pct <= 50) {
-            duty_pct = 45;
-        } else if (pct <= 75) {
-            duty_pct = 75;
+        uint32_t duty_pct;
+        if (pct <= 25U) {
+            duty_pct = 3U + ((uint32_t)pct * 17U) / 25U;
+        } else if (pct <= 50U) {
+            duty_pct = 20U + ((uint32_t)(pct - 25U) * 25U) / 25U;
+        } else if (pct <= 75U) {
+            duty_pct = 45U + ((uint32_t)(pct - 50U) * 30U) / 25U;
         } else {
-            duty_pct = 99;
+            duty_pct = 75U + ((uint32_t)(pct - 75U) * 24U) / 25U;
         }
+        if (duty_pct < 3U) duty_pct = 3U;
+        if (duty_pct > 99U) duty_pct = 99U;
+
         uint32_t pulse = (bl_pwm.period * duty_pct) / 100U;
         int pwm_err = pwm_set_pulse_dt(&bl_pwm, pulse);
         if (pwm_err != 0) {
             LOG_ERR("[Power] pwm_set_pulse_dt failed (%d)", pwm_err);
         }
     } else if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
-        gpio_pin_set_dt(&bl_gpio, pct > 0 ? 1 : 0);
+        gpio_pin_set_dt(&bl_gpio, pct > 0U ? 1 : 0);
     }
+}
+
+static void backlight_ramp_to(uint8_t target_pct, uint16_t dur_ms) {
+    if (target_pct > 100U) {
+        target_pct = 100U;
+    }
+    if (!use_pwm_bl || dur_ms < 20U) {
+        backlight_set_pct(target_pct);
+        return;
+    }
+    int start = (current_bl_pct <= 100U) ? (int)current_bl_pct : 0;
+    int end = (int)target_pct;
+    if (start == end) {
+        return;
+    }
+    int steps = (int)(dur_ms / 10U);
+    if (steps < 2) steps = 2;
+    if (steps > 25) steps = 25;
+
+    for (int i = 1; i <= steps; i++) {
+        int val = start + ((end - start) * i) / steps;
+        if (val < 0) val = 0;
+        if (val > 100) val = 100;
+        backlight_set_pct((uint8_t)val);
+        if (i < steps) {
+            k_msleep(10);
+        }
+    }
+    flight_log_wdt_feed();
 }
 
 static void backlight_init(void) {
     if (bl_pwm.dev && pwm_is_ready_dt(&bl_pwm)) {
         use_pwm_bl = true;
-        backlight_set_pct(ws_get_brightness_pct());
+        backlight_set_pct(0);
+        backlight_ramp_to(ws_get_brightness_pct(), 140);
         return;
     }
     if (bl_gpio.port && device_is_ready(bl_gpio.port)) {
@@ -115,6 +150,13 @@ static void backlight_init(void) {
 
 static uint8_t compute_effective_brightness(const watch_state_t *s) {
     uint8_t target = s->brightness_pct;
+    /* Night-time auto-dim (22:30 - 06:30): cap at 25% unless user explicitly chose 100% max */
+    if (s->time_valid && target <= 75U && target > 25U) {
+        int mins = s->time.tm_hour * 60 + s->time.tm_min;
+        if (mins >= (22 * 60 + 30) || mins < (6 * 60 + 30)) {
+            target = 25U;
+        }
+    }
     /* Automatic low-battery power saver: cap brightness at 25% when below 20% and discharging */
     if (s->batt_pct > 0 && s->batt_pct < 20 && !s->charging && target > 25) {
         target = 25;
@@ -187,6 +229,13 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
     bool is_sleeping = false;
     bool quick_glance = false;
+    bool last_wake_was_imu = false;
+    bool last_wake_was_touch = false;
+    bool pre_dim_active = false;
+    bool touch_wake_quarantined = false;
+    uint8_t touch_loop_streak = 0;
+    uint32_t last_sleep_sec = 0;
+    int64_t touch_quarantine_until_ms = 0;
     int64_t glance_start_ms = 0;
     int last_sec = -1;
     int last_day = -1;
@@ -271,8 +320,32 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         watch_state_t s;
         ws_get(&s);
 
+        /* Compute idle / pre-sleep dim state ahead of backlight update */
+        uint32_t timeout_sec = s.sleep_timeout_sec;
+        int64_t last_act = ws_last_activity_ms();
+        if (quick_glance && last_act > glance_start_ms) {
+            quick_glance = false;
+        }
+        uint32_t eff_timeout_sec = (quick_glance && timeout_sec > 6U) ? 6U : timeout_sec;
+        int64_t idle_time = k_uptime_get() - last_act;
+        bool pre_dim_now = (timeout_sec >= 10U && !quick_glance && !alm_ring && !call_ring &&
+                            idle_time >= ((int64_t)(eff_timeout_sec - 2U) * 1000LL) &&
+                            idle_time < ((int64_t)eff_timeout_sec * 1000LL));
+
         if (!ui_is_sliding()) {
-            backlight_set_pct(compute_effective_brightness(&s));
+            uint8_t eff_bl = compute_effective_brightness(&s);
+            if (pre_dim_now) {
+                uint8_t dim_bl = (eff_bl > 18U) ? 18U : ((eff_bl > 10U) ? 10U : eff_bl);
+                if (!pre_dim_active) {
+                    pre_dim_active = true;
+                    backlight_ramp_to(dim_bl, 80);
+                } else {
+                    backlight_set_pct(dim_bl);
+                }
+            } else {
+                pre_dim_active = false;
+                backlight_set_pct(eff_bl);
+            }
 
             uint32_t cur_wg = ws_weather_get_gen();
             if (cur_wg != last_wx_gen) {
@@ -317,17 +390,42 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
         uint32_t next_ms = lv_timer_handler();
 
+        /* Stream direct-to-LCD RGB565 SD Photo AFTER LVGL's SPI3 flush is completely idle */
+        if (ui_consume_photo_draw_req()) {
+            wait_for_lvgl_flush_idle();
+            ui_draw_active_photo(display_dev);
+        }
+
         /* Check Sleep Inactivity (configurable timeout; suppressed while alarm or call is ringing) */
-        uint32_t timeout_sec = s.sleep_timeout_sec;
         if (timeout_sec > 0 && !alm_ring && !call_ring) {
-            int64_t last_act = ws_last_activity_ms();
-            if (quick_glance && last_act > glance_start_ms) {
-                quick_glance = false;
-            }
-            uint32_t eff_timeout_sec = (quick_glance && timeout_sec > 6U) ? 6U : timeout_sec;
-            int64_t idle_time = k_uptime_get() - last_act;
             if (idle_time >= ((int64_t)eff_timeout_sec * 1000)) {
+                bool untouched_imu_sleep = last_wake_was_imu && quick_glance;
+                bool had_touch_pts = ui_consume_touch_had_pts();
+                if (last_wake_was_touch) {
+                    if (last_sleep_sec <= 2U && !had_touch_pts) {
+                        if (touch_loop_streak < 255U) {
+                            touch_loop_streak++;
+                        }
+                    } else if (last_sleep_sec <= 2U && idle_time >= ((int64_t)eff_timeout_sec * 1000) &&
+                               touch_loop_streak < 255U) {
+                        /* Rapid slp<=2s loop that timed out (even with phantom pts) still increments streak */
+                        touch_loop_streak++;
+                    } else if (last_sleep_sec > 5U) {
+                        touch_loop_streak = 0;
+                    }
+                    if (touch_loop_streak >= 3U && !touch_wake_quarantined) {
+                        touch_wake_quarantined = true;
+                        touch_quarantine_until_ms = k_uptime_get() + 30000LL;
+                        flight_log_printf("TOUCH_GUARD quarantine streak=%u pts=%d",
+                                          touch_loop_streak, had_touch_pts ? 1 : 0);
+                    }
+                } else {
+                    touch_loop_streak = 0;
+                }
                 quick_glance = false;
+                last_wake_was_imu = false;
+                last_wake_was_touch = false;
+                pre_dim_active = false;
                 LOG_INF("[Power] Entering sleep (idle %lld ms)", idle_time);
                 flight_log_set_stage(FL_STAGE_SLEEP_ENTER);
                 flight_log_printf("SLEEP enter idle=%lldms batt=%umV(%u%%) steps=%u ble=%d vbus=%d tch=%d",
@@ -336,13 +434,13 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                                   slot_mode_usb_vbus_active() ? 1 : 0,
                                   ui_is_touch_pressed() ? 1 : 0);
 
-                /* 1. Turn off backlight PWM, silence uSonicSD, and drain async LVGL SPI flush */
-                backlight_set_pct(0);
+                /* 1. Smoothly fade out backlight PWM, silence uSonicSD, and drain async LVGL SPI flush */
+                backlight_ramp_to(0, 150);
                 usonic_stop_all();
                 wait_for_lvgl_flush_idle();
 
-                /* Batch SD card flushes (>=1 KB log, >=3 completed health slots, or daily rollup) */
-                if (flight_log_pending_bytes() >= 1024U || health_log_should_batch_flush()) {
+                /* Batch SD card flushes (>=2.5 KB log, >=3 completed health slots, or daily rollup) */
+                if (flight_log_pending_bytes() >= 2560U || health_log_should_batch_flush()) {
                     flight_log_flush_sd(false);
                 }
 
@@ -378,14 +476,20 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 ws_record_sleep_enter(s.batt_mv);
 
                 /* Flush any pending touch interrupt and clear wake state BEFORE arming wake IRQs */
-                ui_touch_flush();
+                bool touch_pin_clean = ui_touch_flush();
+                if (!touch_pin_clean && !touch_wake_quarantined) {
+                    touch_wake_quarantined = true;
+                    touch_quarantine_until_ms = k_uptime_get() + 30000LL;
+                    flight_log_printf("TOUCH_GUARD stuck_low_enter streak=%u", touch_loop_streak);
+                }
                 ws_clear_wake_state();
 
                 is_sleeping = true;
                 ws_set_sleeping(true);
 
                 /* Arm one-shot low-power LEVEL wake interrupts (<1 uA PORT SENSE, no GPIOTE IN channels) */
-                ui_touch_enable_wake_irq(true);
+                imu_note_sleep_enter(untouched_imu_sleep);
+                ui_touch_enable_wake_irq(!touch_wake_quarantined);
                 imu_enable_wake_irq(true);
                 flight_log_set_stage(FL_STAGE_SLEEP_LOOP);
 
@@ -394,6 +498,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                  * Wakes immediately on touch ISR, qualified IMU wrist-raise, or BLE notification.
                  */
                 uint32_t sleep_ticks = 0;
+                uint32_t touch_clean_ticks = 0;
+                last_sleep_sec = 0;
                 bool wake_is_glance = false;
                 while (is_sleeping) {
                     flight_log_wdt_feed();
@@ -402,7 +508,28 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     sleep_ticks++;
 
                     bool req = ws_take_wake_request();
+                    bool tch_irq = ui_consume_touch_wake_pending();
                     bool tch = ui_is_touch_pressed();
+                    if (touch_wake_quarantined) {
+                        if (!tch) {
+                            touch_clean_ticks++;
+                            if (touch_clean_ticks >= 2U && k_uptime_get() >= touch_quarantine_until_ms &&
+                                ui_touch_flush()) {
+                                touch_wake_quarantined = false;
+                                touch_loop_streak = 0;
+                                touch_clean_ticks = 0;
+                                ws_clear_wake_state();
+                                ui_touch_enable_wake_irq(true);
+                                flight_log_printf("TOUCH_GUARD released ticks=%u", sleep_ticks);
+                            }
+                        } else {
+                            touch_clean_ticks = 0;
+                        }
+                        tch = false;
+                        tch_irq = false;
+                    } else if (tch_irq) {
+                        tch = true;
+                    }
                     bool imu_wake = (!req && !tch) ? imu_check_wake_gesture() : false;
 
                     watch_state_t slp_s;
@@ -412,8 +539,18 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
                     if (req || tch || imu_wake) {
                         uint32_t sleep_sec = (uint32_t)((k_uptime_get() - sleep_start_ms) / 1000);
+                        last_sleep_sec = sleep_sec;
                         const char *reason = tch ? "touch" : (imu_wake ? "imu" : "ble/req");
                         wake_is_glance = !tch;
+                        last_wake_was_imu = imu_wake;
+                        last_wake_was_touch = tch;
+
+                        /* Refresh PCF8563 immediately so log timestamps and first wake frame are exact */
+                        struct tm wake_tm = {0};
+                        if (rtc_sync_get_time(&wake_tm) == 0) {
+                            ws_set_time(&wake_tm);
+                        }
+
                         ws_record_sleep_exit(sleep_sec, reason);
                         ws_power_diag_t diag;
                         ws_get_power_diag(&diag);
@@ -426,7 +563,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                                           diag.imu_filtered, slp_s.batt_mv);
                         ws_activity_tagged("ui_wake");
                         ws_clear_wake_state();
-                        ui_touch_flush();
+                        (void)ui_touch_flush();
+                        (void)ui_consume_touch_had_pts();
                         is_sleeping = false;
                         break;
                     }
@@ -490,9 +628,20 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     usonic_play_pattern(USONIC_PAT_ALARM);
                     last_alm_pulse_ms = k_uptime_get();
                 }
+                /* Auto-return to center watch face after >= 60 s of sleep (unless alarm/call active) */
+                ws_call_t wake_call;
+                ws_get_call(&wake_call);
+                bool wake_call_ring = wake_call.active && wake_call.incoming;
+                if (last_sleep_sec >= 60U && !alarms_is_ringing() && !wake_call_ring) {
+                    ui_return_home_instant();
+                }
                 lv_obj_invalidate(lv_scr_act());
                 lv_refr_now(NULL);
                 wait_for_lvgl_flush_idle();
+                if (ui_is_photo_active()) {
+                    (void)ui_consume_photo_draw_req();
+                    ui_draw_active_photo(display_dev);
+                }
 
                 int b_err = 0;
                 if (device_is_ready(display_dev)) {
@@ -502,7 +651,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     }
                 }
                 uint8_t wake_bl = compute_effective_brightness(&wake_s);
-                backlight_set_pct(wake_bl);
+                backlight_ramp_to(wake_bl, 140);
                 /* Start glance timer right as the screen becomes visible; any later touch extends it */
                 ws_activity();
                 quick_glance = wake_is_glance;
@@ -549,18 +698,18 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
     ws_get(&boot_s);
     /* Seed from NVS-restored steps so a reboot never re-transmits already-synced steps */
     uint32_t last_tx_steps = boot_s.steps;
-    int64_t last_step_tx_ms = -300000LL;
+    int64_t last_step_tx_ms = -900000LL;
     int64_t last_poll_ms = k_uptime_get();
     uint32_t keepalive_cycles = 0;
 
     while (1) {
-        (void)k_sem_take(&ble_wake_sem, K_SECONDS(60));
+        (void)k_sem_take(&ble_wake_sem, K_SECONDS(300));
 
         /* Service on-demand Gadgetbridge historical health fetch immediately if requested */
         gadgetbridge_service_actfetch();
 
         int64_t now_ms = k_uptime_get();
-        if ((now_ms - last_poll_ms) < 55000LL) {
+        if ((now_ms - last_poll_ms) < 290000LL) {
             continue;
         }
         last_poll_ms = now_ms;
@@ -570,8 +719,9 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
             ws_get(&s);
             keepalive_cycles++;
 
-            /* Only transmit battery status when changed or every 10 minutes */
-            if (s.batt_pct != last_tx_batt || s.charging != last_tx_chg || keepalive_cycles >= 10) {
+            /* Only transmit battery status on >=2% change, charge toggle, or 30-min keepalive */
+            int batt_diff = (last_tx_batt < 0) ? 100 : abs((int)s.batt_pct - last_tx_batt);
+            if (batt_diff >= 2 || s.charging != last_tx_chg || keepalive_cycles >= 6) {
                 last_tx_batt = s.batt_pct;
                 last_tx_chg = s.charging;
                 keepalive_cycles = 0;
@@ -582,10 +732,10 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
             /*
              * Gadgetbridge BangleJSSampleProvider.upsertSample() overwrites any sample within
              * +/-2 minutes (120 s) instead of adding to it, and sums distinct samples for the day.
-             * Enforce >= 5 minutes (300 s > 120 s) between "act" transmissions, send ONLY the
+             * Enforce >= 15 minutes (900 s) between "act" transmissions, send ONLY the
              * incremental delta, and NEVER reset last_tx_steps across BLE disconnects.
              */
-            if ((now_ms - last_step_tx_ms) >= 300000LL) {
+            if ((now_ms - last_step_tx_ms) >= 900000LL) {
                 uint32_t step_delta = 0U;
                 if (s.steps > last_tx_steps) {
                     step_delta = s.steps - last_tx_steps;

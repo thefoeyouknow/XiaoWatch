@@ -21,6 +21,9 @@ LOG_MODULE_REGISTER(rtc_sync, LOG_LEVEL_INF);
 
 static const struct device *const i2c1_dev = DEVICE_DT_GET(DT_NODELABEL(i2c1));
 static bool rtc_hw_ok = false;
+static bool rtc_time_trusted = false;
+
+static int write_rtc_regs(const struct tm *time_in);
 
 /* Sakamoto's algorithm: day of week (0 = Sunday .. 6 = Saturday) for Gregorian dates */
 static int calc_wday(int y, int m_1_12, int d) {
@@ -65,8 +68,9 @@ int rtc_sync_init(void) {
     int mon_hw = from_bcd(raw[5] & 0x1FU);
     int day_hw = from_bcd(raw[3] & 0x3FU);
     if (vl_lost || mon_hw < 1 || mon_hw > 12 || day_hw < 1 || day_hw > 31) {
-        LOG_WRN("PCF8563 integrity/date invalid (vl=%d, m=%d, d=%d) -> seeding default",
+        LOG_WRN("PCF8563 integrity/date invalid (vl=%d, m=%d, d=%d) -> seeding untrusted default",
                 vl_lost ? 1 : 0, mon_hw, day_hw);
+        rtc_time_trusted = false;
         struct tm def_tm = {
             .tm_sec = 0,
             .tm_min = 0,
@@ -75,10 +79,16 @@ int rtc_sync_init(void) {
             .tm_mon = 11,  /* Dec */
             .tm_year = 126, /* 2026 */
         };
-        (void)rtc_sync_set_time(&def_tm);
+        (void)write_rtc_regs(&def_tm);
+    } else {
+        rtc_time_trusted = true;
     }
 
     return 0;
+}
+
+bool rtc_sync_is_time_trusted(void) {
+    return rtc_time_trusted;
 }
 
 int rtc_sync_get_time(struct tm *time_out) {
@@ -121,7 +131,7 @@ int rtc_sync_get_time(struct tm *time_out) {
     return 0;
 }
 
-int rtc_sync_set_time(const struct tm *time_in) {
+static int write_rtc_regs(const struct tm *time_in) {
     if (!time_in) return -EINVAL;
 
     if (rtc_hw_ok && device_is_ready(i2c1_dev)) {
@@ -147,4 +157,12 @@ int rtc_sync_set_time(const struct tm *time_in) {
         return i2c_write(i2c1_dev, tx, sizeof(tx), PCF8563_ADDR);
     }
     return 0;
+}
+
+int rtc_sync_set_time(const struct tm *time_in) {
+    int ret = write_rtc_regs(time_in);
+    if (ret == 0) {
+        rtc_time_trusted = true;
+    }
+    return ret;
 }

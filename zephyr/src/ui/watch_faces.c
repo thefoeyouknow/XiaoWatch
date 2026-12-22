@@ -29,6 +29,12 @@ static const char *const face_names[WF_COUNT] = {
     "Orbital",
 };
 
+static const char *const face_names_upper[WF_COUNT] = {
+    "PILOT",
+    "DIGITAL",
+    "ORBITAL",
+};
+
 static const char *const day_names[7] = {
     "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"
 };
@@ -79,12 +85,20 @@ static lv_obj_t *g_d_ampm = NULL;
 static lv_obj_t *g_d_steps_val = NULL;
 static lv_obj_t *g_d_ble_pill = NULL;
 static lv_obj_t *g_d_ble_lbl = NULL;
+static int g_d_last_hr = -1;
+static int g_d_last_min = -1;
+static int8_t g_d_last_12h = -1;
 
 /* Orbital Face Widgets */
+static lv_obj_t *g_o_bg = NULL;
 static lv_obj_t *g_o_date_lbl = NULL;
 static lv_obj_t *g_o_steps_lbl = NULL;
 static lv_obj_t *g_o_wx_pill = NULL;
 static lv_obj_t *g_o_ble_dot = NULL;
+
+/* Transient Face-Switch Toast Pill */
+static lv_obj_t *g_face_toast = NULL;
+static lv_timer_t *g_face_toast_tmr = NULL;
 
 /* ============================================================================== */
 /* Fast Integer Q14 Trigonometry (Zero Soft-Float sinf/cosf in Render Loops!)     */
@@ -1395,16 +1409,7 @@ static void orbital_bg_draw_cb(lv_event_t *e) {
     lv_draw_arc_dsc_init(&adsc);
     adsc.opa = LV_OPA_COVER;
 
-    /* 1. Outer Live Seconds Telemetry Sweep Arc (r = 117, starting at 12 o'clock = 270 deg) */
-    adsc.width = 3;
-    adsc.rounded = 1;
-    adsc.color = lv_color_hex(0x00E5FF);
-    if (g_sec > 0) {
-        uint16_t end_ang = (uint16_t)((270 + g_sec * 6) % 360);
-        lv_draw_arc(draw_ctx, &adsc, &center, 117, 270, end_ang);
-    }
-
-    /* 2 & 3. Left Steps Arc + Right Battery Arc (skip on top/bottom strips outside y: cy-86..cy+86) */
+    /* 1 & 2. Left Steps Arc + Right Battery Arc (skip on top/bottom strips outside y: cy-86..cy+86) */
     if (!clip || (clip->y2 >= center.y - 86 && clip->y1 <= center.y + 86)) {
         adsc.width = 6;
         adsc.rounded = 1;
@@ -1471,6 +1476,19 @@ static void orbital_hands_draw_cb(lv_event_t *e) {
     int16_t cx = (int16_t)(obj->coords.x1 + 120);
     int16_t cy = (int16_t)(obj->coords.y1 + 120);
 
+    /* Outer Live Seconds Telemetry Sweep Arc (r = 117, 12 o'clock = 270 deg) on dynamic layer */
+    if (g_sec > 0) {
+        lv_point_t center = { (lv_coord_t)cx, (lv_coord_t)cy };
+        lv_draw_arc_dsc_t adsc;
+        lv_draw_arc_dsc_init(&adsc);
+        adsc.opa = LV_OPA_COVER;
+        adsc.width = 3;
+        adsc.rounded = 1;
+        adsc.color = lv_color_hex(0x00E5FF);
+        uint16_t end_ang = (uint16_t)((270 + g_sec * 6) % 360);
+        lv_draw_arc(draw_ctx, &adsc, &center, 117, 270, end_ang);
+    }
+
     int h_deg10 = ((g_hour % 12) * 300) + (g_min * 5);
     int m_deg10 = (g_min * 60) + g_sec;
 
@@ -1498,16 +1516,16 @@ static void orbital_hands_draw_cb(lv_event_t *e) {
 static void build_face_orbital(lv_obj_t *parent) {
     /* Zero-cost 32-bit vertical depth gradient aerospace backdrop */
     build_grad_lut(g_dial_grad, 0x0F172B, 0x040710);
-    lv_obj_t *bg = lv_obj_create(parent);
-    lv_obj_set_size(bg, 240, 240);
-    lv_obj_center(bg);
-    lv_obj_set_style_bg_opa(bg, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_radius(bg, 0, 0);
-    lv_obj_set_style_border_width(bg, 0, 0);
-    lv_obj_set_style_pad_all(bg, 0, 0);
-    lv_obj_clear_flag(bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(bg, cover_always_cb, LV_EVENT_COVER_CHECK, NULL);
-    lv_obj_add_event_cb(bg, orbital_bg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    g_o_bg = lv_obj_create(parent);
+    lv_obj_set_size(g_o_bg, 240, 240);
+    lv_obj_center(g_o_bg);
+    lv_obj_set_style_bg_opa(g_o_bg, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_radius(g_o_bg, 0, 0);
+    lv_obj_set_style_border_width(g_o_bg, 0, 0);
+    lv_obj_set_style_pad_all(g_o_bg, 0, 0);
+    lv_obj_clear_flag(g_o_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_o_bg, cover_always_cb, LV_EVENT_COVER_CHECK, NULL);
+    lv_obj_add_event_cb(g_o_bg, orbital_bg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Top Beveled Recessed Date Aperture ("SUN NOV 29") */
     lv_obj_t *date_pill = lv_obj_create(parent);
@@ -1574,7 +1592,57 @@ static void build_face_orbital(lv_obj_t *parent) {
 /* Face Lifecycle, Long-Press Switcher & Live Data Updates                        */
 /* ============================================================================== */
 
+static void face_toast_hide(void) {
+    if (g_face_toast_tmr) {
+        lv_timer_del(g_face_toast_tmr);
+        g_face_toast_tmr = NULL;
+    }
+    if (g_face_toast) {
+        lv_obj_del(g_face_toast);
+        g_face_toast = NULL;
+    }
+}
+
+static void face_toast_tmr_cb(lv_timer_t *t) {
+    ARG_UNUSED(t);
+    g_face_toast_tmr = NULL; /* 1-shot timer auto-deletes after callback */
+    if (g_face_toast) {
+        lv_obj_del(g_face_toast);
+        g_face_toast = NULL;
+    }
+}
+
+static void show_face_toast(uint8_t face_id) {
+    if (!g_root) return;
+    face_toast_hide();
+    if (face_id >= WF_COUNT) face_id = WF_PILOT;
+
+    g_face_toast = lv_obj_create(g_root);
+    lv_obj_set_size(g_face_toast, 96, 24);
+    lv_obj_align(g_face_toast, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_set_style_bg_color(g_face_toast, lv_color_hex(0x0B1528), 0);
+    lv_obj_set_style_bg_opa(g_face_toast, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(g_face_toast, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_width(g_face_toast, 1, 0);
+    lv_obj_set_style_radius(g_face_toast, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_face_toast, 0, 0);
+    lv_obj_clear_flag(g_face_toast, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *lbl = lv_label_create(g_face_toast);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(lbl, 2, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0xE8F4FF), 0);
+    lv_label_set_text(lbl, face_names_upper[face_id]);
+    lv_obj_center(lbl);
+
+    g_face_toast_tmr = lv_timer_create(face_toast_tmr_cb, 1100, NULL);
+    if (g_face_toast_tmr) {
+        lv_timer_set_repeat_count(g_face_toast_tmr, 1);
+    }
+}
+
 static void clear_widget_ptrs(void) {
+    face_toast_hide();
     g_canvas_layer = NULL;
     g_bat_touch_btn = NULL;
     g_bat_pct_lbl = NULL;
@@ -1585,13 +1653,17 @@ static void clear_widget_ptrs(void) {
 
     g_d_bg = g_d_calendar = g_d_time_hm = g_d_time_sec = g_d_ampm = NULL;
     g_d_steps_val = g_d_ble_pill = g_d_ble_lbl = NULL;
+    g_d_last_hr = -1;
+    g_d_last_min = -1;
+    g_d_last_12h = -1;
 
-    g_o_date_lbl = g_o_steps_lbl = g_o_wx_pill = g_o_ble_dot = NULL;
+    g_o_bg = g_o_date_lbl = g_o_steps_lbl = g_o_wx_pill = g_o_ble_dot = NULL;
 }
 
 static void root_long_press_cb(lv_event_t *e) {
     ARG_UNUSED(e);
     wf_set_face((uint8_t)((g_active_face + 1U) % WF_COUNT));
+    show_face_toast(g_active_face);
     ws_activity_tagged("face_cycle");
 }
 
@@ -1676,23 +1748,28 @@ void wf_update_time(int hour, int min, int sec) {
             lv_obj_invalidate(g_canvas_layer);
         }
     } else if (g_active_face == WF_DIGITAL) {
-        if (g_d_time_hm) {
-            char hm[8];
-            snprintf(hm, sizeof(hm), is_12h ? "%d:%02d" : "%02d:%02d", disp_hr, min);
-            lv_label_set_text(g_d_time_hm, hm);
+        if (hour != g_d_last_hr || min != g_d_last_min || (int8_t)is_12h != g_d_last_12h) {
+            g_d_last_hr = hour;
+            g_d_last_min = min;
+            g_d_last_12h = (int8_t)is_12h;
+            if (g_d_time_hm) {
+                char hm[8];
+                snprintf(hm, sizeof(hm), is_12h ? "%d:%02d" : "%02d:%02d", disp_hr, min);
+                lv_label_set_text(g_d_time_hm, hm);
+            }
+            if (g_d_ampm) {
+                lv_label_set_text(g_d_ampm, is_12h ? ((hour >= 12) ? "PM" : "AM") : "24H");
+            }
         }
         if (g_d_time_sec) {
             char ss[8];
             snprintf(ss, sizeof(ss), "%02d", sec);
             lv_label_set_text(g_d_time_sec, ss);
         }
-        if (g_d_ampm) {
-            lv_label_set_text(g_d_ampm, is_12h ? ((hour >= 12) ? "PM" : "AM") : "24H");
-        }
     } else if (g_active_face == WF_ORBITAL) {
-        /* Outer seconds arc lives on bg child 0, hands on g_canvas_layer -> invalidate root */
-        if (g_root) {
-            lv_obj_invalidate(g_root);
+        /* Outer cyan seconds arc and Dauphine hands both live on g_canvas_layer */
+        if (g_canvas_layer) {
+            lv_obj_invalidate(g_canvas_layer);
         }
     }
 }
@@ -1760,8 +1837,8 @@ void wf_update_battery(int pct, bool charging) {
     refresh_battery_widgets();
     if (g_active_face == WF_DIGITAL && g_d_bg) {
         lv_obj_invalidate(g_d_bg);
-    } else if (g_active_face == WF_ORBITAL && g_root) {
-        lv_obj_invalidate(g_root);
+    } else if (g_active_face == WF_ORBITAL && g_o_bg) {
+        lv_obj_invalidate(g_o_bg);
     }
 }
 
@@ -1802,33 +1879,51 @@ void wf_update_steps(uint32_t steps, uint32_t goal) {
             }
             lv_label_set_text(g_o_steps_lbl, buf);
         }
-        if (g_root) {
-            lv_obj_invalidate(g_root);
+        if (g_o_bg) {
+            lv_obj_invalidate(g_o_bg);
         }
     }
 }
 
 void wf_update_ble(bool connected) {
     g_ble_conn = connected;
+    bool en = ws_get_ble_enabled();
 
     if (g_active_face == WF_PILOT) {
         if (g_p_ble) {
-            lv_obj_set_style_text_color(g_p_ble,
-                                        connected ? lv_color_hex(0x00E676) : lv_color_hex(0x5A6A85), 0);
-            lv_label_set_text(g_p_ble, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH);
+            if (!en) {
+                lv_obj_set_style_text_color(g_p_ble, lv_color_hex(0x8E4A52), 0);
+                lv_label_set_text(g_p_ble, LV_SYMBOL_BLUETOOTH " OFF");
+            } else {
+                lv_obj_set_style_text_color(g_p_ble,
+                                            connected ? lv_color_hex(0x00E676) : lv_color_hex(0x5A6A85), 0);
+                lv_label_set_text(g_p_ble, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH);
+            }
         }
     } else if (g_active_face == WF_DIGITAL) {
         if (g_d_ble_lbl && g_d_ble_pill) {
-            lv_color_t c = connected ? lv_color_hex(0x00E676) : lv_color_hex(0x6D7E9A);
-            lv_obj_set_style_text_color(g_d_ble_lbl, c, 0);
-            lv_obj_set_style_border_color(g_d_ble_pill,
-                                          connected ? lv_color_hex(0x00E676) : lv_color_hex(0x263856), 0);
-            lv_label_set_text(g_d_ble_lbl, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH " ADV");
+            if (!en) {
+                lv_obj_set_style_text_color(g_d_ble_lbl, lv_color_hex(0xFF8A80), 0);
+                lv_obj_set_style_border_color(g_d_ble_pill, lv_color_hex(0x5E2A32), 0);
+                lv_label_set_text(g_d_ble_lbl, LV_SYMBOL_BLUETOOTH " OFF");
+            } else {
+                lv_color_t c = connected ? lv_color_hex(0x00E676) : lv_color_hex(0x6D7E9A);
+                lv_obj_set_style_text_color(g_d_ble_lbl, c, 0);
+                lv_obj_set_style_border_color(g_d_ble_pill,
+                                              connected ? lv_color_hex(0x00E676) : lv_color_hex(0x263856), 0);
+                lv_label_set_text(g_d_ble_lbl, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH " ADV");
+            }
         }
     } else if (g_active_face == WF_ORBITAL) {
         if (g_o_ble_dot) {
-            lv_obj_set_style_bg_color(g_o_ble_dot,
-                                      connected ? lv_color_hex(0x00E676) : lv_color_hex(0x3B4E6B), 0);
+            if (!en) {
+                lv_obj_set_style_bg_color(g_o_ble_dot, lv_color_hex(0x2E1418), 0);
+                lv_obj_set_style_border_color(g_o_ble_dot, lv_color_hex(0xFF5252), 0);
+            } else {
+                lv_obj_set_style_bg_color(g_o_ble_dot,
+                                          connected ? lv_color_hex(0x00E676) : lv_color_hex(0x3B4E6B), 0);
+                lv_obj_set_style_border_color(g_o_ble_dot, lv_color_hex(0x1D2F4D), 0);
+            }
         }
     }
 }

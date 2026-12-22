@@ -4,6 +4,7 @@
 #include "watch_state.h"
 #include "periph/slot_mode.h"
 #include "periph/health_log.h"
+#include "sensors/rtc_sync.h"
 
 static K_MUTEX_DEFINE(ws_lock);
 static K_SEM_DEFINE(ui_wake_sem, 0, 1);
@@ -17,6 +18,7 @@ static watch_state_t ws = {
     .brightness_pct = 75,
     .time_format_12h = true,
     .wrist_wake_en = true,
+    .ble_enabled = true,
     .watch_face = 0,
     .current_hour = 0,
 };
@@ -66,15 +68,23 @@ bool ws_get_hms(int *hour, int *min, int *sec) {
 }
 
 void ws_set_time(const struct tm *t) {
+    bool trusted = rtc_sync_is_time_trusted();
     int16_t md = (int16_t)(((t->tm_mon & 0xFF) << 8) | (t->tm_mday & 0xFF));
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.time = *t;
     ws.time_valid = true;
     ws.current_hour = t->tm_hour;
     uint32_t goal = ws.step_goal;
-    steps_year = (int16_t)t->tm_year;
-    steps_mon_day = md;
+    if (trusted) {
+        steps_year = (int16_t)t->tm_year;
+        steps_mon_day = md;
+    }
     k_mutex_unlock(&ws_lock);
+
+    /* Don't let an unverified POR fallback date (2026-12-01) wipe NVS steps or emit bogus DAILY.CSV rows */
+    if (!trusted) {
+        return;
+    }
 
     /* Advance 10-minute ring buffer and detect calendar midnight rollovers */
     uint8_t evts = health_log_on_time(t, goal);
@@ -319,10 +329,28 @@ void ws_set_alert_mode(uint8_t mode) {
     }
 }
 
+bool ws_get_ble_enabled(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool en = ws.ble_enabled;
+    k_mutex_unlock(&ws_lock);
+    return en;
+}
+
+void ws_set_ble_enabled(bool en) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.ble_enabled != en);
+    ws.ble_enabled = en;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        slot_mode_schedule_save();
+    }
+}
+
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
                           uint8_t brightness_pct, uint32_t sleep_timeout_sec,
                           bool time_format_12h, bool wrist_wake_en,
-                          uint32_t step_goal, uint8_t alert_mode) {
+                          uint32_t step_goal, uint8_t alert_mode,
+                          bool ble_enabled) {
     atomic_set(&wrist_wake_atomic, wrist_wake_en ? 1 : 0);
     k_mutex_lock(&ws_lock, K_FOREVER);
     ws.slot_mode = slot_mode;
@@ -339,6 +367,7 @@ void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
         ws.step_goal = step_goal;
     }
     ws.alert_mode = (alert_mode <= 2U) ? alert_mode : 0U;
+    ws.ble_enabled = ble_enabled;
     k_mutex_unlock(&ws_lock);
 }
 
@@ -436,19 +465,21 @@ void ws_get_power_diag(ws_power_diag_t *out) {
 void ws_post_notification(const gb_notification_t *n) {
     k_mutex_lock(&ws_lock, K_FOREVER);
 
-    /* Deduplicate by non-zero Gadgetbridge notification ID (update in place) */
-    bool updated = false;
-    if (n->id != 0U) {
-        for (int i = 0; i < notif_count; i++) {
-            if (notif_items[i].id == n->id) {
-                notif_items[i] = *n;
-                updated = true;
-                break;
-            }
+    /* Deduplicate by non-zero Gadgetbridge ID OR identical content (ongoing Android status refreshes) */
+    bool silent_update = false;
+    for (int i = 0; i < notif_count; i++) {
+        bool id_match = (n->id != 0U && notif_items[i].id == n->id);
+        bool content_match = (strcmp(notif_items[i].sender, n->sender) == 0 &&
+                              strcmp(notif_items[i].title, n->title) == 0 &&
+                              strcmp(notif_items[i].body, n->body) == 0);
+        if (id_match || content_match) {
+            notif_items[i] = *n;
+            silent_update = true;
+            break;
         }
     }
 
-    if (!updated) {
+    if (!silent_update) {
         if (notif_count < MAX_STORED_NOTIFS) {
             notif_items[notif_count] = *n;
             notif_count++;
@@ -464,14 +495,16 @@ void ws_post_notification(const gb_notification_t *n) {
     k_mutex_unlock(&ws_lock);
     atomic_inc(&notif_gen);
 
-    /* Post to queue for waking UI if sleeping (replace any unconsumed popup so only latest shows) */
-    gb_notification_t discard;
-    while (k_msgq_get(&notif_q, &discard, K_NO_WAIT) == 0) {
-        /* Drain stale queued popup so rapid bursts never flash stacked popups */
-    }
-    (void)k_msgq_put(&notif_q, n, K_NO_WAIT);
+    /* Only wake the screen & buzz for genuinely NEW notifications; ongoing updates refresh silently */
+    if (!silent_update) {
+        gb_notification_t discard;
+        while (k_msgq_get(&notif_q, &discard, K_NO_WAIT) == 0) {
+            /* Drain stale queued popup so rapid bursts never flash stacked popups */
+        }
+        (void)k_msgq_put(&notif_q, n, K_NO_WAIT);
 
-    ws_activity();
+        ws_activity_tagged("ble_notif");
+    }
 }
 
 bool ws_get_notification(gb_notification_t *out) {

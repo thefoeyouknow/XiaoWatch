@@ -60,6 +60,9 @@ void slot_mode_save_power_now(void);
 void slot_mode_schedule_alarms_save(void);
 void slot_mode_save_alarms_now(void);
 
+/* Schedule NVS write of calibrated IMU wrist-wake thresholds ("xw/imucal"). */
+void slot_mode_schedule_imucal_save(void);
+
 /*
  * Persist new slot mode immediately to NVS, cleanly shut down USB, and reboot (~250 ms)
  * so GPIO/SPI/PWM muxing and Windows USB descriptors re-enumerate cleanly.

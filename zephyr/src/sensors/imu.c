@@ -59,8 +59,8 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 #define PEDO_DEB_WRIST      ((13U << 3) | 6U)         /* 0x6E: DEB_TIME=1040ms, DEB_STEP=6 (7 steps) */
 
 #define TAP_CFG_INTERRUPTS_EN 0x80 /* INTERRUPTS_ENABLE (bit 7) + slope filter (SLOPE_FDS=0) */
-#define WAKE_UP_DUR_1SAMPLE   0x20 /* WAKE_DUR = 1 (~38 ms at 26 Hz) for snappy wrist-lift trigger */
-#define WAKE_UP_THS_187MG     0x03 /* 3 * (4g / 64) = 187.5 mg slope threshold (catches gentle lifts) */
+#define WAKE_UP_DUR_1SAMPLE   0x20 /* WAKE_DUR = 1 ODR (~38.5 ms sustained slope @ 26Hz) to filter bumps */
+#define WAKE_UP_THS_125MG     0x02 /* 2 * (4g / 64) = 125.0 mg default slope threshold */
 #define MD1_CFG_INT1_WU       0x20 /* Route hardware Wake-Up interrupt to INT1 (P0.11) */
 
 #if DT_NODE_EXISTS(DT_NODELABEL(lsm6ds3tr_c))
@@ -74,6 +74,31 @@ static struct gpio_callback imu_int1_cb_data;
 
 static bool imu_ok;
 static atomic_t imu_wake_pending = ATOMIC_INIT(0);
+static uint8_t consecutive_untouched_imu = 0;
+static int64_t imu_cooldown_until_ms = 0;
+static int64_t last_untouched_imu_ms = 0;
+
+static imu_wake_cal_t wake_cal = {
+    .magic = IMU_WAKE_CAL_MAGIC,
+    .version = IMU_WAKE_CAL_VER,
+    .wake_ths = WAKE_UP_THS_125MG,
+    .face_up_az_mg = -480,
+    .min_z_lift_mg = 90,
+    .min_net_shift_mg = 360,
+};
+
+static void clamp_wake_cal(imu_wake_cal_t *c) {
+    c->magic = IMU_WAKE_CAL_MAGIC;
+    c->version = IMU_WAKE_CAL_VER;
+    if (c->wake_ths < 1U) c->wake_ths = 1U;
+    if (c->wake_ths > 4U) c->wake_ths = 4U;
+    if (c->face_up_az_mg < -680) c->face_up_az_mg = -680;
+    if (c->face_up_az_mg > -360) c->face_up_az_mg = -360;
+    if (c->min_z_lift_mg < 60)   c->min_z_lift_mg = 60;
+    if (c->min_z_lift_mg > 200)  c->min_z_lift_mg = 200;
+    if (c->min_net_shift_mg < 200) c->min_net_shift_mg = 200;
+    if (c->min_net_shift_mg > 480) c->min_net_shift_mg = 480;
+}
 
 #if IMU_PRESENT
 static int wr(uint8_t reg, uint8_t val) {
@@ -135,7 +160,7 @@ int imu_init(void) {
     /* Configure Hardware Wrist-Wake Interrupt on INT1 (P0.11) */
     ret |= wr(REG_TAP_CFG, TAP_CFG_INTERRUPTS_EN);
     ret |= wr(REG_WAKE_UP_DUR, WAKE_UP_DUR_1SAMPLE);
-    ret |= wr(REG_WAKE_UP_THS, WAKE_UP_THS_187MG);
+    ret |= wr(REG_WAKE_UP_THS, wake_cal.wake_ths);
     ret |= wr(REG_MD1_CFG, MD1_CFG_INT1_WU);
 
     if (ret != 0) {
@@ -236,6 +261,31 @@ void imu_enable_wake_irq(bool enable) {
 #endif
 }
 
+void imu_note_sleep_enter(bool was_untouched_imu_wake) {
+    int64_t now = k_uptime_get();
+    if (was_untouched_imu_wake) {
+        if (last_untouched_imu_ms > 0 && (now - last_untouched_imu_ms) > 300000LL) {
+            consecutive_untouched_imu = 1U;
+        } else if (consecutive_untouched_imu < 10U) {
+            consecutive_untouched_imu++;
+        }
+        last_untouched_imu_ms = now;
+        int64_t cd_ms = 10000LL;
+        if (consecutive_untouched_imu >= 4U) {
+            cd_ms = 60000LL;
+        } else if (consecutive_untouched_imu == 3U) {
+            cd_ms = 45000LL;
+        } else if (consecutive_untouched_imu == 2U) {
+            cd_ms = 25000LL;
+        }
+        imu_cooldown_until_ms = now + cd_ms;
+    } else {
+        consecutive_untouched_imu = 0;
+        imu_cooldown_until_ms = 0;
+        last_untouched_imu_ms = 0;
+    }
+}
+
 bool imu_check_wake_gesture(void) {
 #if IMU_PRESENT
     if (!atomic_cas(&imu_wake_pending, 1, 0)) {
@@ -248,27 +298,34 @@ bool imu_check_wake_gesture(void) {
     uint8_t src = 0;
     (void)i2c_reg_read_byte_dt(&imu_i2c, REG_WAKE_UP_SRC, &src);
 
+    if (imu_cooldown_until_ms > 0 && k_uptime_get() < imu_cooldown_until_ms) {
+        ws_record_imu_filtered();
+        if (ws_is_sleeping()) {
+            imu_enable_wake_irq(true);
+        }
+        return false;
+    }
+
     /*
      * Orientation-aware wrist-raise qualifier (calibrated for XIAO Sense on Round Display):
      *   The XIAO nRF52840 Sense mounts component-side-down behind the display glass, so:
-     *     - Display FACE-UP (viewing angle, 0..58 deg tilt): az is NEGATIVE (-520..-1000 mg)
+     *     - Display FACE-UP (viewing angle): az is NEGATIVE (-560..-1000 mg)
      *     - Display FACE-DOWN (inside sleeve / arm resting): az is POSITIVE (+300..+1000 mg)
-     *   This Z sign is invariant to left/right wrist or 180-deg strap rotation.
-     *
-     *   1. Capture initial pose (x0, y0, z0) immediately on INT1.
-     *   2. Sample up to 7 x 75 ms (525 ms total) to accommodate natural smooth wrist raises.
-     *   3. Strictly reject face-down (az > -520 mg) so sleeve/hanging motion NEVER wakes.
-     *   4. Wake immediately once rotated from tilted/down (z0 > -450) into face-up (az <= -520),
-     *      OR if already somewhat face-up, require deliberate shift (>= 300 mg) settling face-up.
+     *   Requires BOTH a real lift/shift AND 2 consecutive steady face-up samples (8 x 70 ms)
+     *   so hover-angle wobble and walking arm swings are rejected cleanly.
      */
     int16_t x0 = 0, y0 = 0, z0 = 0;
     bool have_init = (imu_read_accel_mg(&x0, &y0, &z0) == 0);
     int16_t prev_x = x0, prev_y = y0, prev_z = z0;
     int32_t last_delta = 0;
+    uint8_t steady_up_hits = 0;
     bool qualified = false;
 
-    for (int step = 0; step < 7; step++) {
-        k_msleep(75);
+    int16_t last_az = z0;
+    int32_t max_zl = 0, max_sh = 0;
+
+    for (int step = 0; step < 8; step++) {
+        k_msleep(70);
         int16_t ax = 0, ay = 0, az = 0;
         if (imu_read_accel_mg(&ax, &ay, &az) != 0) {
             break;
@@ -279,14 +336,31 @@ bool imu_check_wake_gesture(void) {
         int32_t net_shift = have_init
                                 ? (abs(ax - x0) + abs(ay - y0) + abs(az - z0))
                                 : 0;
+        int32_t z_lift = (int32_t)z0 - (int32_t)az;
+        last_az = az;
+        if (z_lift > max_zl) max_zl = z_lift;
+        if (net_shift > max_sh) max_sh = net_shift;
 
-        bool face_up = (az <= -520); /* Strictly face-UP (within ~58 deg of horizontal) */
-        bool violent_swing = (step_delta > 750);
+        if (az <= wake_cal.face_up_az_mg && step_delta <= 280) {
+            steady_up_hits++;
+        } else {
+            steady_up_hits = 0;
+        }
 
-        if (face_up && !violent_swing) {
-            bool rotated_up = (!have_init || z0 > -450);
-            bool deliberate_check = (have_init && z0 <= -450 &&
-                                     az <= -600 && net_shift >= 300 && step_delta <= 420);
+        if (steady_up_hits >= 2U) {
+            /*
+             * INT1 fires ~40-100ms AFTER the lift begins, so z0 may already be mid-swing.
+             * Accept either:
+             *   1) Clear rotation from below viewing angle into steady face-up, OR
+             *   2) Already-tilted deliberate check (disabled once driving chatter >= 3 untouched wakes).
+             */
+            bool rotated_up = (!have_init || (z0 > wake_cal.face_up_az_mg + 80 && z_lift >= wake_cal.min_z_lift_mg));
+            bool deliberate_check = (consecutive_untouched_imu < 3U && have_init &&
+                                     z0 <= wake_cal.face_up_az_mg + 80 &&
+                                     az <= (wake_cal.face_up_az_mg - 80) &&
+                                     z_lift >= wake_cal.min_z_lift_mg &&
+                                     net_shift >= ((wake_cal.min_net_shift_mg * 3) / 4) &&
+                                     step_delta <= 220);
             if (rotated_up || deliberate_check) {
                 prev_x = ax; prev_y = ay; prev_z = az; last_delta = step_delta;
                 qualified = true;
@@ -301,6 +375,8 @@ bool imu_check_wake_gesture(void) {
 
     if (!qualified) {
         ws_record_imu_filtered();
+        LOG_INF("[IMU] Filtered (ths=%u z0=%d az=%d zl=%d sh=%d)",
+                wake_cal.wake_ths, z0, last_az, max_zl, max_sh);
         if (ws_is_sleeping()) {
             imu_enable_wake_irq(true);
         }
@@ -313,4 +389,37 @@ bool imu_check_wake_gesture(void) {
 #else
     return false;
 #endif
+}
+
+void imu_get_wake_cal(imu_wake_cal_t *out) {
+    if (out) {
+        *out = wake_cal;
+    }
+}
+
+void imu_set_wake_cal(const imu_wake_cal_t *cal) {
+    if (!cal) return;
+    imu_wake_cal_t next = *cal;
+    clamp_wake_cal(&next);
+    wake_cal = next;
+#if IMU_PRESENT
+    if (imu_ok) {
+        (void)wr(REG_WAKE_UP_THS, wake_cal.wake_ths);
+    }
+#endif
+    LOG_INF("[IMU] Wake cal: ths=%u (%umg) az<=%dmg lift>=%d shift>=%d",
+            wake_cal.wake_ths, (unsigned)wake_cal.wake_ths * 62U,
+            wake_cal.face_up_az_mg, wake_cal.min_z_lift_mg, wake_cal.min_net_shift_mg);
+}
+
+void imu_reset_wake_cal(void) {
+    imu_wake_cal_t def = {
+        .magic = IMU_WAKE_CAL_MAGIC,
+        .version = IMU_WAKE_CAL_VER,
+        .wake_ths = WAKE_UP_THS_125MG,
+        .face_up_az_mg = -480,
+        .min_z_lift_mg = 90,
+        .min_net_shift_mg = 360,
+    };
+    imu_set_wake_cal(&def);
 }
