@@ -249,6 +249,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     uint32_t last_notif_gen = ws_notif_get_gen();
     uint32_t last_wx_gen = ws_weather_get_gen();
     uint32_t last_med_gen = ws_media_get_gen();
+    uint32_t last_cal_gen = ws_cal_get_gen();
     uint32_t last_call_gen = ws_call_get_gen();
     uint32_t last_alm_gen = alarms_get_gen();
     int64_t last_alm_pulse_ms = 0;
@@ -303,17 +304,25 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             }
         }
 
-        /* Repeat haptic/audio cadence while alarm or incoming call is actively ringing */
+        /* Check countdown timer expiry while awake */
+        if (ui_timer_check_expired()) {
+            ui_refresh_timer_modal();
+            usonic_play_pattern(USONIC_PAT_ALARM);
+            last_alm_pulse_ms = k_uptime_get();
+        }
+
+        /* Repeat haptic/audio cadence while alarm, countdown timer, or incoming call is actively ringing */
         bool alm_ring = alarms_is_ringing();
+        bool tmr_ring = ui_timer_is_ringing();
         ws_call_t cur_call;
         ws_get_call(&cur_call);
         bool call_ring = cur_call.active && cur_call.incoming;
 
         int64_t now_ui_ms = k_uptime_get();
-        if (alm_ring && (now_ui_ms - last_alm_pulse_ms) >= 1600LL) {
+        if ((alm_ring || tmr_ring) && (now_ui_ms - last_alm_pulse_ms) >= 1600LL) {
             last_alm_pulse_ms = now_ui_ms;
             usonic_play_pattern(USONIC_PAT_ALARM);
-        } else if (!alm_ring && call_ring && (now_ui_ms - last_call_pulse_ms) >= 2200LL) {
+        } else if (!alm_ring && !tmr_ring && call_ring && (now_ui_ms - last_call_pulse_ms) >= 2200LL) {
             last_call_pulse_ms = now_ui_ms;
             usonic_play_pattern(USONIC_PAT_CALL);
         }
@@ -330,7 +339,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         }
         uint32_t eff_timeout_sec = (quick_glance && timeout_sec > 6U) ? 6U : timeout_sec;
         int64_t idle_time = k_uptime_get() - last_act;
-        bool pre_dim_now = (timeout_sec >= 10U && !quick_glance && !alm_ring && !call_ring &&
+        bool pre_dim_now = (timeout_sec >= 10U && !quick_glance && !alm_ring && !tmr_ring && !call_ring &&
                             idle_time >= ((int64_t)(eff_timeout_sec - 2U) * 1000LL) &&
                             idle_time < ((int64_t)eff_timeout_sec * 1000LL));
 
@@ -359,6 +368,12 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             if (cur_mg != last_med_gen) {
                 last_med_gen = cur_mg;
                 ui_refresh_media();
+            }
+
+            uint32_t cur_calg = ws_cal_get_gen();
+            if (cur_calg != last_cal_gen) {
+                last_cal_gen = cur_calg;
+                ui_refresh_calendar();
             }
 
             if (s.time_valid && s.time.tm_sec != last_sec) {
@@ -398,8 +413,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             ui_draw_active_photo(display_dev);
         }
 
-        /* Check Sleep Inactivity (configurable timeout; suppressed while alarm or call is ringing) */
-        if (timeout_sec > 0 && !alm_ring && !call_ring) {
+        /* Check Sleep Inactivity (configurable timeout; suppressed while alarm, timer, or call is ringing) */
+        if (timeout_sec > 0 && !alm_ring && !tmr_ring && !call_ring) {
             if (idle_time >= ((int64_t)eff_timeout_sec * 1000)) {
                 bool untouched_imu_sleep = last_wake_was_imu && quick_glance;
                 bool had_touch_pts = ui_consume_touch_had_pts();
@@ -532,6 +547,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     sleep_ticks++;
 
                     bool req = ws_take_wake_request();
+                    bool tmr_exp = ui_timer_check_expired();
                     bool tch_irq = ui_consume_touch_wake_pending();
                     bool tch = ui_is_touch_pressed();
                     if (touch_wake_quarantined) {
@@ -563,11 +579,11 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     flight_log_update_diag(slp_s.batt_mv, tch ? 1U : 0U,
                                            imu_wake ? 1U : 0U, sleep_ticks);
 
-                    if (req || tch || imu_wake) {
+                    if (req || tmr_exp || tch || imu_wake) {
                         uint32_t sleep_sec = (uint32_t)((k_uptime_get() - sleep_start_ms) / 1000);
                         last_sleep_sec = sleep_sec;
-                        const char *reason = tch ? "touch" : (imu_wake ? "imu" : "ble/req");
-                        wake_is_glance = !tch;
+                        const char *reason = tmr_exp ? "timer" : (tch ? "touch" : (imu_wake ? "imu" : "ble/req"));
+                        wake_is_glance = (!tch && !tmr_exp);
                         last_wake_was_imu = imu_wake;
                         last_wake_was_touch = tch;
 
@@ -654,11 +670,17 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     usonic_play_pattern(USONIC_PAT_ALARM);
                     last_alm_pulse_ms = k_uptime_get();
                 }
-                /* Auto-return to center watch face after >= 60 s of sleep (unless alarm/call active) */
+                if (ui_timer_is_ringing()) {
+                    ui_refresh_timer_modal();
+                    usonic_play_pattern(USONIC_PAT_ALARM);
+                    last_alm_pulse_ms = k_uptime_get();
+                }
+                ui_refresh_style();
+                /* Auto-return to center watch face after >= 60 s of sleep (unless alarm/timer/call active) */
                 ws_call_t wake_call;
                 ws_get_call(&wake_call);
                 bool wake_call_ring = wake_call.active && wake_call.incoming;
-                if (last_sleep_sec >= 60U && !alarms_is_ringing() && !wake_call_ring) {
+                if (last_sleep_sec >= 60U && !alarms_is_ringing() && !ui_timer_is_ringing() && !wake_call_ring) {
                     ui_return_home_instant();
                 }
                 lv_obj_invalidate(lv_scr_act());

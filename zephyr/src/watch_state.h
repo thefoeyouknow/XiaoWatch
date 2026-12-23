@@ -43,6 +43,9 @@ typedef struct {
     uint8_t slot_mode;          /* 0 = SD Card + USB MSC, 1 = uSonicSD */
     uint8_t alert_mode;         /* 0 = Haptic+Audio, 1 = Haptic Only, 2 = Silent */
     bool ble_enabled;           /* User BLE radio toggle (persisted via xw/cfg) */
+    uint8_t accent_theme;       /* 0=Cyan, 1=Amber, 2=Emerald, 3=Crimson, 4=Ice */
+    int8_t dual_tz_offset_h;    /* Secondary travel clock offset (-12..+12, 0=Off) */
+    uint8_t night_red_mode;     /* 0=Off, 1=Auto (22:30-06:30), 2=On */
 } watch_state_t;
 
 void ws_get(watch_state_t *out);
@@ -81,6 +84,13 @@ uint8_t ws_get_alert_mode(void);
 void ws_set_alert_mode(uint8_t mode);
 bool ws_get_ble_enabled(void);
 void ws_set_ble_enabled(bool en);
+uint8_t ws_get_accent_theme(void);
+void ws_set_accent_theme(uint8_t theme);
+int8_t ws_get_dual_tz_offset_h(void);
+void ws_set_dual_tz_offset_h(int8_t offset_h);
+uint8_t ws_get_night_red_mode(void);
+void ws_set_night_red_mode(uint8_t mode);
+bool ws_is_night_red_active(const watch_state_t *s);
 
 /* Boot-time restore from NVS (does not re-trigger NVS save) */
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
@@ -88,6 +98,7 @@ void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
                           bool time_format_12h, bool wrist_wake_en,
                           uint32_t step_goal, uint8_t alert_mode,
                           bool ble_enabled);
+void ws_restore_style(uint8_t accent_theme, int8_t dual_tz_offset_h, uint8_t night_red_mode);
 
 /* User activity (touch, wrist raise, notification) - ISR-safe, resets sleep timer and signals wake */
 void ws_activity(void);
@@ -169,6 +180,23 @@ typedef struct {
 void ws_set_call(bool active, bool incoming, const char *name, const char *number);
 void ws_get_call(ws_call_t *out);
 uint32_t ws_call_get_gen(void);
+
+/* Gadgetbridge Calendar Events (up to 8 upcoming events) */
+#define MAX_CAL_EVENTS 8
+typedef struct {
+    int64_t  id;
+    int64_t  local_ts;      /* Start time in local epoch seconds */
+    uint32_t duration_sec;
+    bool     all_day;
+    char     title[36];
+    char     location[28];
+} ws_cal_event_t;
+
+void ws_cal_upsert(const ws_cal_event_t *ev);
+void ws_cal_delete(int64_t id);
+uint8_t ws_cal_count(void);
+bool ws_cal_get_at(uint8_t idx, ws_cal_event_t *out);
+uint32_t ws_cal_get_gen(void);
 
 #ifdef __cplusplus
 }

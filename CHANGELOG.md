@@ -4,6 +4,25 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-23 (Group 1 + Group 2 UI/UX Upgrade Bundle)
+### Watch Face & Glanceable Upgrades
+- **Tappable Watch-Face Complications** (`watch_faces.c`, `ui.c`):
+  - Tap **Weather pill** -> opens `Weather` applet directly (returns to watch face on close).
+  - Tap **Steps** -> slides to `Activity` drawer.
+  - Tap **Battery** -> opens `Settings -> Power` subview directly (long-press still toggles `%` vs icon).
+  - Tap **"Now Playing" pill** -> opens `Media` applet directly.
+- **"Now Playing" Watch-Face Pill** (`watch_faces.c`, `ui.c`): subtle bottom-rim music pill appears across all 3 faces whenever phone media is playing (temporarily hiding the Digital BLE pill to avoid overlap).
+- **Accent Theme Picker** (`watch_state.c/h`, `slot_mode.c`, `watch_faces.c`, `ui.c`): 5 NVS-persisted accent themes (`Cyan`, `Amber`, `Emerald`, `Crimson`, `Ice`) in the upgraded **Faces & Style** applet, tinting watch-face hands, arcs, and accents.
+- **Travel / Dual-Timezone Complication** (`watch_state.c/h`, `slot_mode.c`, `watch_faces.c`, `ui.c`): NVS-persisted `-12h .. +12h` (`Off` at `0`) offset stepper in **Faces & Style**, showing a secondary timezone readout (`-1h 09:57` / `-1h 9:57A`) on all 3 faces.
+
+### Night-Time Red-Light Mode & Utility Applets
+- **Amazfit-Style Night-Time Red-Light Mode** (`watch_state.c/h`, `slot_mode.c`, `watch_faces.c`, `ui.c`, `main.c`): NVS-persisted `Off | Auto (22:30–06:30) | On` toggle in **Faces & Style** shifting all 3 watch faces to a dark-red monochrome night-vision palette (`0xFF2828` / `0xFF4040` on `0x160202 -> 0x040000`), automatically transitioning on minute ticks and sleep wake.
+- **Stopwatch & Countdown Timer Applet** (`ui.c/h`, `main.c`): dual-mode `[ Stopw | Timer ]` launcher applet with `MM:SS.d` + lap/reset, `1m / 3m / 5m / 10m / 15m` countdown presets, circular progress ring, sleep-surviving `k_uptime_get()` tracking, automatic sleep wake + `"TIMER DONE"` modal + `USONIC_PAT_ALARM` cadence on expiry.
+- **Calendar / Agenda Applet** (`gadgetbridge.c/h`, `watch_state.c/h`, `ui.c/h`, `main.c`): Gadgetbridge `t:"calendar"` / `t:"calendar-"` sync + `{"t":"force_calendar_sync"}` `Sync` button storing up to 8 chronologically sorted upcoming events with Prev/Next paging (requires enabling `Sync Calendar` in Gadgetbridge Bangle.js device settings).
+- **NVS Config v2** (`slot_mode.c`): backward-compatible `XW_CFG_VERSION = 2` preserving all existing v1 settings while persisting `accent_theme`, `dual_tz_offset_h`, and `night_red_mode`.
+
+---
+
 ## 2026-12-23 (`d126551`)
 ### Power & BLE
 - **Restored `CONFIG_BT_CTLR_XTAL_ADVANCED=y`** (`zephyr/prj.conf`) and **`CONN_PARAM_SLEEP` `lat=3`** (`zephyr/src/ble/ble_nus.c`) while keeping the `20 s` sleep / `15 s` awake supervision timeouts, recovering the ~0.5–0.8%/h quiescent sleep floor.

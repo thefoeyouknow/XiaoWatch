@@ -371,6 +371,86 @@ void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,
     k_mutex_unlock(&ws_lock);
 }
 
+uint8_t ws_get_accent_theme(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t t = ws.accent_theme;
+    k_mutex_unlock(&ws_lock);
+    return t;
+}
+
+void ws_set_accent_theme(uint8_t theme) {
+    if (theme >= 5U) theme = 0U;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.accent_theme != theme);
+    ws.accent_theme = theme;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        slot_mode_schedule_save();
+    }
+}
+
+int8_t ws_get_dual_tz_offset_h(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    int8_t off = ws.dual_tz_offset_h;
+    k_mutex_unlock(&ws_lock);
+    return off;
+}
+
+void ws_set_dual_tz_offset_h(int8_t offset_h) {
+    if (offset_h < -12) offset_h = -12;
+    if (offset_h > 12) offset_h = 12;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.dual_tz_offset_h != offset_h);
+    ws.dual_tz_offset_h = offset_h;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        slot_mode_schedule_save();
+    }
+}
+
+uint8_t ws_get_night_red_mode(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t m = ws.night_red_mode;
+    k_mutex_unlock(&ws_lock);
+    return m;
+}
+
+void ws_set_night_red_mode(uint8_t mode) {
+    if (mode > 2U) mode = 0U;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.night_red_mode != mode);
+    ws.night_red_mode = mode;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        slot_mode_schedule_save();
+    }
+}
+
+bool ws_is_night_red_active(const watch_state_t *s) {
+    if (!s || s->night_red_mode == 0U) {
+        return false;
+    }
+    if (s->night_red_mode == 2U) {
+        return true;
+    }
+    if (!s->time_valid) {
+        return false;
+    }
+    int mins = s->time.tm_hour * 60 + s->time.tm_min;
+    return (mins >= (22 * 60 + 30) || mins < (6 * 60 + 30));
+}
+
+void ws_restore_style(uint8_t accent_theme, int8_t dual_tz_offset_h, uint8_t night_red_mode) {
+    if (accent_theme >= 5U) accent_theme = 0U;
+    if (dual_tz_offset_h < -12 || dual_tz_offset_h > 12) dual_tz_offset_h = 0;
+    if (night_red_mode > 2U) night_red_mode = 0U;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.accent_theme = accent_theme;
+    ws.dual_tz_offset_h = dual_tz_offset_h;
+    ws.night_red_mode = night_red_mode;
+    k_mutex_unlock(&ws_lock);
+}
+
 /* User activity (touch ISR, wrist raise ISR, notification) */
 void ws_activity_tagged(const char *source) {
     bool was_sleeping = ws_is_sleeping();
@@ -681,4 +761,80 @@ void ws_get_call(ws_call_t *out) {
 
 uint32_t ws_call_get_gen(void) {
     return (uint32_t)atomic_get(&call_gen);
+}
+
+/* Gadgetbridge Calendar Events */
+static ws_cal_event_t cal_events[MAX_CAL_EVENTS];
+static uint8_t cal_count = 0U;
+static atomic_t cal_gen = ATOMIC_INIT(0);
+
+static void cal_sort_locked(void) {
+    for (uint8_t i = 1U; i < cal_count; i++) {
+        ws_cal_event_t key = cal_events[i];
+        int8_t j = (int8_t)i - 1;
+        while (j >= 0 && cal_events[j].local_ts > key.local_ts) {
+            cal_events[j + 1] = cal_events[j];
+            j--;
+        }
+        cal_events[j + 1] = key;
+    }
+}
+
+void ws_cal_upsert(const ws_cal_event_t *ev) {
+    if (!ev || ev->title[0] == '\0') return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    for (uint8_t i = 0U; i < cal_count; i++) {
+        if (cal_events[i].id == ev->id && ev->id != 0) {
+            cal_events[i] = *ev;
+            cal_sort_locked();
+            k_mutex_unlock(&ws_lock);
+            atomic_inc(&cal_gen);
+            return;
+        }
+    }
+    if (cal_count < MAX_CAL_EVENTS) {
+        cal_events[cal_count++] = *ev;
+    } else if (ev->local_ts < cal_events[MAX_CAL_EVENTS - 1U].local_ts) {
+        cal_events[MAX_CAL_EVENTS - 1U] = *ev;
+    }
+    cal_sort_locked();
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&cal_gen);
+}
+
+void ws_cal_delete(int64_t id) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    for (uint8_t i = 0U; i < cal_count; i++) {
+        if (cal_events[i].id == id) {
+            for (uint8_t j = i; j + 1U < cal_count; j++) {
+                cal_events[j] = cal_events[j + 1U];
+            }
+            cal_count--;
+            break;
+        }
+    }
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&cal_gen);
+}
+
+uint8_t ws_cal_count(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t c = cal_count;
+    k_mutex_unlock(&ws_lock);
+    return c;
+}
+
+bool ws_cal_get_at(uint8_t idx, ws_cal_event_t *out) {
+    if (!out) return false;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool ok = (idx < cal_count);
+    if (ok) {
+        *out = cal_events[idx];
+    }
+    k_mutex_unlock(&ws_lock);
+    return ok;
+}
+
+uint32_t ws_cal_get_gen(void) {
+    return (uint32_t)atomic_get(&cal_gen);
 }

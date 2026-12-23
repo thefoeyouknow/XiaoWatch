@@ -59,10 +59,57 @@ static uint32_t g_goal = 10000;
 static bool g_ble_conn = false;
 static ws_weather_t g_wx;
 static bool g_wx_metric = false;
+static ws_media_t g_media;
+static wf_comp_cb_t g_on_comp = NULL;
+static uint8_t g_applied_theme = 0;
+static int8_t g_applied_dual_tz = 0;
+static bool g_applied_night_red = false;
+
+static const uint32_t accent_palette[5] = {
+    0x00E5FF, /* 0: Cyan */
+    0xFFB300, /* 1: Amber */
+    0x00E676, /* 2: Emerald */
+    0xFF5252, /* 3: Crimson */
+    0x90CAF9, /* 4: Ice */
+};
+
+static inline uint32_t wf_active_accent_hex(void) {
+    if (g_applied_night_red) {
+        return 0xFF2828;
+    }
+    return accent_palette[g_applied_theme < 5U ? g_applied_theme : 0U];
+}
+
+static inline lv_color_t wf_accent_col(void) {
+    return lv_color_hex(wf_active_accent_hex());
+}
+
+static inline lv_color_t wf_text_col(void) {
+    return g_applied_night_red ? lv_color_hex(0xFF4040) : lv_color_hex(0xF4F7FC);
+}
+
+static inline lv_color_t wf_muted_col(void) {
+    return g_applied_night_red ? lv_color_hex(0x992020) : lv_color_hex(0x78909C);
+}
+
+static inline lv_color_t wf_border_col(uint32_t normal_hex) {
+    return g_applied_night_red ? lv_color_hex(0x4D1010) : lv_color_hex(normal_hex);
+}
 
 /* Shared Active-Face Widget Pointers (cleared on every face switch) */
 static lv_obj_t *g_canvas_layer = NULL;   /* Custom LV_EVENT_DRAW_MAIN vector layer */
 static bool g_wf_sliding = false;
+static lv_obj_t *g_dual_tz_lbl = NULL;    /* Travel / Dual-Time secondary clock */
+static lv_obj_t *g_media_pill = NULL;     /* Bottom "Now Playing" quick-jump pill */
+static lv_obj_t *g_media_lbl = NULL;
+
+static void comp_click_cb(lv_event_t *e) {
+    wf_comp_id_t comp = (wf_comp_id_t)(uintptr_t)lv_event_get_user_data(e);
+    if (g_wf_sliding) return;
+    if (g_on_comp) {
+        g_on_comp(comp);
+    }
+}
 
 /* Shared Battery Toggle Widgets (direct-drawn icon -> 2 widgets instead of 9!) */
 static lv_obj_t *g_bat_touch_btn = NULL;
@@ -738,6 +785,18 @@ static void refresh_battery_widgets(void) {
 
 static void bat_toggle_cb(lv_event_t *e) {
     ARG_UNUSED(e);
+    if (g_wf_sliding) return;
+    if (g_on_comp) {
+        g_on_comp(WF_COMP_BATTERY);
+        return;
+    }
+    g_bat_show_pct = !g_bat_show_pct;
+    apply_battery_mode();
+    ws_activity_tagged("bat_toggle");
+}
+
+static void bat_long_press_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
     g_bat_show_pct = !g_bat_show_pct;
     apply_battery_mode();
     ws_activity_tagged("bat_toggle");
@@ -754,17 +813,56 @@ static void build_tappable_battery(lv_obj_t *parent, lv_coord_t x_ofs, lv_coord_
     lv_obj_clear_flag(g_bat_touch_btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_bat_touch_btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(g_bat_touch_btn, bat_toggle_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(g_bat_touch_btn, bat_long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(g_bat_touch_btn, bat_icon_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     g_bat_pct_lbl = lv_label_create(g_bat_touch_btn);
     lv_label_set_text(g_bat_pct_lbl, "--%");
     lv_obj_set_style_text_font(g_bat_pct_lbl, pct_font, 0);
-    lv_obj_set_style_text_color(g_bat_pct_lbl, lv_color_white(), 0);
+    lv_obj_set_style_text_color(g_bat_pct_lbl, wf_text_col(), 0);
     lv_obj_center(g_bat_pct_lbl);
     lv_obj_clear_flag(g_bat_pct_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     apply_battery_mode();
     refresh_battery_widgets();
+}
+
+static void build_shared_overlays(lv_obj_t *parent, lv_coord_t dual_tz_y) {
+    /* Optional Travel / Dual-Time readout (hidden when dual_tz_offset_h == 0) */
+    g_dual_tz_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_dual_tz_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_dual_tz_lbl, wf_accent_col(), 0);
+    lv_obj_align(g_dual_tz_lbl, LV_ALIGN_CENTER, 0, dual_tz_y);
+    lv_obj_clear_flag(g_dual_tz_lbl, LV_OBJ_FLAG_CLICKABLE);
+    if (g_applied_dual_tz == 0) {
+        lv_obj_add_flag(g_dual_tz_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* Subtle "Now Playing" Music Pill at bottom rim (shown only when media is actively playing) */
+    g_media_pill = lv_obj_create(parent);
+    lv_obj_set_size(g_media_pill, 114, 20);
+    lv_obj_align(g_media_pill, LV_ALIGN_BOTTOM_MID, 0, -10);
+    lv_obj_set_style_bg_color(g_media_pill, g_applied_night_red ? lv_color_hex(0x1C0404) : lv_color_hex(0x0E182B), 0);
+    lv_obj_set_style_bg_opa(g_media_pill, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(g_media_pill, wf_accent_col(), 0);
+    lv_obj_set_style_border_width(g_media_pill, 1, 0);
+    lv_obj_set_style_radius(g_media_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_media_pill, 0, 0);
+    lv_obj_clear_flag(g_media_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_media_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_media_pill, 8);
+    lv_obj_add_event_cb(g_media_pill, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_MEDIA);
+
+    g_media_lbl = lv_label_create(g_media_pill);
+    lv_obj_set_style_text_font(g_media_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_media_lbl, wf_text_col(), 0);
+    lv_label_set_long_mode(g_media_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(g_media_lbl, 98, 15);
+    lv_obj_set_style_text_align(g_media_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(g_media_lbl);
+    lv_obj_clear_flag(g_media_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_media_pill, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ============================================================================== */
@@ -1005,22 +1103,27 @@ static void pilot_hands_draw_cb(lv_event_t *e) {
     int h_deg10 = ((g_hour % 12) * 300) + (g_min * 5);
     int m_deg10 = (g_min * 60) + g_sec;
 
-    /* Hour sword hand (steel-blue rim + Super-LumiNova mint-white core) */
+    /* Hour sword hand */
     draw_pilot_sword_hand(draw_ctx, cx, cy, h_deg10, 62, 16, 7,
-                          lv_color_hex(0x2E7DFF), lv_color_hex(0xDCFFF0));
+                          g_applied_night_red ? lv_color_hex(0x991111) : wf_accent_col(),
+                          g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xDCFFF0));
 
-    /* Minute sword hand (bright titanium rim + Super-LumiNova core) */
+    /* Minute sword hand */
     draw_pilot_sword_hand(draw_ctx, cx, cy, m_deg10, 92, 18, 5,
-                          lv_color_hex(0xD8E2F0), lv_color_hex(0xE8FFF4));
+                          g_applied_night_red ? lv_color_hex(0xCC2222) : lv_color_hex(0xD8E2F0),
+                          g_applied_night_red ? lv_color_hex(0xFF4444) : lv_color_hex(0xE8FFF4));
 
     /* Aviation-red lollipop second hand */
     draw_second_hand(draw_ctx, cx, cy, g_sec, 108, 24,
-                     lv_color_hex(0xFF2A44), 76, 4, lv_color_hex(0xFFF3E0));
+                     g_applied_night_red ? lv_color_hex(0xFF1A1A) : lv_color_hex(0xFF2A44),
+                     76, 4, g_applied_night_red ? lv_color_hex(0xFF5555) : lv_color_hex(0xFFF3E0));
 
     /* Layered machined center pinion */
-    draw_circle_dot(draw_ctx, cx, cy, 7, lv_color_hex(0x1E2536), LV_OPA_COVER, 1, lv_color_hex(0x90A4AE));
-    draw_circle_dot(draw_ctx, cx, cy, 4, lv_color_hex(0xE0E8F0), LV_OPA_COVER, 0, lv_color_black());
-    draw_circle_dot(draw_ctx, cx, cy, 1, lv_color_hex(0xFF2A44), LV_OPA_COVER, 0, lv_color_black());
+    draw_circle_dot(draw_ctx, cx, cy, 7, g_applied_night_red ? lv_color_hex(0x2A0606) : lv_color_hex(0x1E2536),
+                    LV_OPA_COVER, 1, g_applied_night_red ? lv_color_hex(0xAA2222) : lv_color_hex(0x90A4AE));
+    draw_circle_dot(draw_ctx, cx, cy, 4, g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xE0E8F0),
+                    LV_OPA_COVER, 0, lv_color_black());
+    draw_circle_dot(draw_ctx, cx, cy, 1, wf_accent_col(), LV_OPA_COVER, 0, lv_color_black());
 }
 
 static void pilot_bg_draw_cb(lv_event_t *e) {
@@ -1037,7 +1140,8 @@ static void pilot_bg_draw_cb(lv_event_t *e) {
 
     /* Recessed circular 6 o'clock battery subdial well (clip-culled: only draws on bottom strip) */
     draw_circle_dot(draw_ctx, cx, cy + 60, 26,
-                    lv_color_hex(0x060A14), LV_OPA_COVER, 1, lv_color_hex(0x243450));
+                    g_applied_night_red ? lv_color_hex(0x100202) : lv_color_hex(0x060A14),
+                    LV_OPA_COVER, 1, wf_border_col(0x243450));
 
     /* 60 minute ticks + 12 bold hour ticks (direct RGB565 integer Bresenham!) */
     for (int i = 1; i < 60; i++) {
@@ -1055,20 +1159,24 @@ static void pilot_bg_draw_cb(lv_event_t *e) {
         int16_t y2 = (int16_t)(cy - q14_mul(r_in, c));
 
         int16_t w = cardinal ? 3 : (major ? 2 : 1);
-        lv_color_t col = cardinal ? lv_color_hex(0xDCFFF0)
-                       : (major ? lv_color_hex(0xE8EEF5) : lv_color_hex(0x4E5C78));
+        lv_color_t col = g_applied_night_red
+                             ? (cardinal ? lv_color_hex(0xFF4040)
+                                         : (major ? lv_color_hex(0xCC2828) : lv_color_hex(0x551212)))
+                             : (cardinal ? lv_color_hex(0xDCFFF0)
+                                         : (major ? lv_color_hex(0xE8EEF5) : lv_color_hex(0x4E5C78)));
         fast_draw_line(draw_ctx, x1, y1, x2, y2, w, col, LV_OPA_COVER);
     }
 
     /* Classic Pilot 12 o'clock luminous triangle + subtle lume halo + flanking dots (top strip only) */
     if (!clip || (cy - 104 >= clip->y1 && cy - 120 <= clip->y2)) {
+        lv_color_t lume = g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xDCFFF0);
         if (!g_wf_sliding) {
             lv_point_t halo[3] = {
                 { (lv_coord_t)cx,       (lv_coord_t)(cy - 119) },
                 { (lv_coord_t)(cx - 9), (lv_coord_t)(cy - 105) },
                 { (lv_coord_t)(cx + 9), (lv_coord_t)(cy - 105) },
             };
-            draw_filled_poly(draw_ctx, halo, 3, lv_color_hex(0xDCFFF0), LV_OPA_20);
+            draw_filled_poly(draw_ctx, halo, 3, lume, LV_OPA_20);
         }
 
         lv_point_t tri[3] = {
@@ -1076,9 +1184,9 @@ static void pilot_bg_draw_cb(lv_event_t *e) {
             { (lv_coord_t)(cx - 7), (lv_coord_t)(cy - 107) },
             { (lv_coord_t)(cx + 7), (lv_coord_t)(cy - 107) },
         };
-        draw_filled_poly(draw_ctx, tri, 3, lv_color_hex(0xDCFFF0), LV_OPA_COVER);
-        draw_circle_dot(draw_ctx, cx - 12, cy - 112, 2, lv_color_hex(0xDCFFF0), LV_OPA_COVER, 0, lv_color_black());
-        draw_circle_dot(draw_ctx, cx + 12, cy - 112, 2, lv_color_hex(0xDCFFF0), LV_OPA_COVER, 0, lv_color_black());
+        draw_filled_poly(draw_ctx, tri, 3, lume, LV_OPA_COVER);
+        draw_circle_dot(draw_ctx, cx - 12, cy - 112, 2, lume, LV_OPA_COVER, 0, lv_color_black());
+        draw_circle_dot(draw_ctx, cx + 12, cy - 112, 2, lume, LV_OPA_COVER, 0, lv_color_black());
     }
 
     /* Direct-drawn 12 hour numerals (eliminates 12 lv_label widgets -> 48 redraws/frame!) */
@@ -1093,7 +1201,7 @@ static void pilot_bg_draw_cb(lv_event_t *e) {
     lv_draw_label_dsc_t tdsc;
     lv_draw_label_dsc_init(&tdsc);
     tdsc.font = &lv_font_montserrat_20;
-    tdsc.color = lv_color_white();
+    tdsc.color = wf_text_col();
     tdsc.align = LV_TEXT_ALIGN_CENTER;
 
     for (int i = 0; i < 12; i++) {
@@ -1115,7 +1223,9 @@ static void pilot_bg_draw_cb(lv_event_t *e) {
 
 static void build_face_pilot(lv_obj_t *parent) {
     /* Zero-cost 32-bit vertical gradient backdrop (COVER_CHECK tells LVGL we paint all pixels) */
-    build_grad_lut(g_dial_grad, 0x121C32, 0x050811);
+    build_grad_lut(g_dial_grad,
+                   g_applied_night_red ? 0x160202 : 0x121C32,
+                   g_applied_night_red ? 0x040000 : 0x050811);
     lv_obj_t *bg = lv_obj_create(parent);
     lv_obj_set_size(bg, 240, 240);
     lv_obj_center(bg);
@@ -1131,7 +1241,7 @@ static void build_face_pilot(lv_obj_t *parent) {
     g_p_dotw = lv_label_create(parent);
     lv_obj_set_style_text_font(g_p_dotw, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_letter_space(g_p_dotw, 1, 0);
-    lv_obj_set_style_text_color(g_p_dotw, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_color(g_p_dotw, g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0x00E676), 0);
     lv_obj_align(g_p_dotw, LV_ALIGN_CENTER, -56, 0);
     lv_obj_clear_flag(g_p_dotw, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1139,7 +1249,7 @@ static void build_face_pilot(lv_obj_t *parent) {
     g_p_month = lv_label_create(parent);
     lv_obj_set_style_text_font(g_p_month, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_p_month, 1, 0);
-    lv_obj_set_style_text_color(g_p_month, lv_color_hex(0x90A4AE), 0);
+    lv_obj_set_style_text_color(g_p_month, wf_muted_col(), 0);
     lv_obj_align(g_p_month, LV_ALIGN_CENTER, 54, -19);
     lv_obj_clear_flag(g_p_month, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1163,34 +1273,42 @@ static void build_face_pilot(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_p_date_num, lv_color_white(), 0);
     lv_obj_center(g_p_date_num);
 
-    /* Recessed 12 o'clock Weather Sub-Dial Pill (Option C: mirrors 6 o'clock battery well) */
+    /* Recessed 12 o'clock Weather Sub-Dial Pill (tappable -> Weather applet) */
     g_p_wx_pill = lv_obj_create(parent);
     lv_obj_set_size(g_p_wx_pill, 88, 36);
     lv_obj_align(g_p_wx_pill, LV_ALIGN_CENTER, 0, -54);
-    lv_obj_set_style_bg_color(g_p_wx_pill, lv_color_hex(0x060A14), 0);
+    lv_obj_set_style_bg_color(g_p_wx_pill, g_applied_night_red ? lv_color_hex(0x120202) : lv_color_hex(0x060A14), 0);
     lv_obj_set_style_bg_opa(g_p_wx_pill, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(g_p_wx_pill, lv_color_hex(0x243450), 0);
+    lv_obj_set_style_border_color(g_p_wx_pill, wf_border_col(0x243450), 0);
     lv_obj_set_style_border_width(g_p_wx_pill, 1, 0);
     lv_obj_set_style_radius(g_p_wx_pill, 14, 0);
     lv_obj_set_style_pad_all(g_p_wx_pill, 0, 0);
-    lv_obj_clear_flag(g_p_wx_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(g_p_wx_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_p_wx_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_p_wx_pill, 6);
+    lv_obj_add_event_cb(g_p_wx_pill, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_WEATHER);
     lv_obj_add_event_cb(g_p_wx_pill, pilot_wx_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
-    /* Subdial Steps & BLE Icon Status */
+    /* Subdial Steps (tappable -> Activity tile) & BLE Icon Status */
     g_p_steps = lv_label_create(parent);
     lv_obj_set_style_text_font(g_p_steps, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(g_p_steps, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_text_color(g_p_steps, wf_accent_col(), 0);
     lv_obj_align(g_p_steps, LV_ALIGN_CENTER, 0, -24);
-    lv_obj_clear_flag(g_p_steps, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_p_steps, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_p_steps, 10);
+    lv_obj_add_event_cb(g_p_steps, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_STEPS);
 
     g_p_ble = lv_label_create(parent);
     lv_obj_set_style_text_font(g_p_ble, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(g_p_ble, lv_color_hex(0x60708C), 0);
+    lv_obj_set_style_text_color(g_p_ble, wf_muted_col(), 0);
     lv_obj_align(g_p_ble, LV_ALIGN_CENTER, 0, 22);
     lv_obj_clear_flag(g_p_ble, LV_OBJ_FLAG_CLICKABLE);
 
     /* Tappable Battery Gauge inside Recessed 6 o'clock Subdial Well */
     build_tappable_battery(parent, 0, 60, &lv_font_montserrat_14);
+    build_shared_overlays(parent, 38);
 
     /* Top transparent vector hands layer (non-clickable so taps pass through to battery!) */
     g_canvas_layer = lv_obj_create(parent);
@@ -1232,20 +1350,20 @@ static void digital_bg_draw_cb(lv_event_t *e) {
     adsc.rounded = 1;
 
     /* 1. Left Bezel Arc: Steps Goal Progress (135 deg -> 225 deg, r = 113, width 6) */
-    adsc.color = lv_color_hex(0x132238);
+    adsc.color = g_applied_night_red ? lv_color_hex(0x2A0808) : lv_color_hex(0x132238);
     lv_draw_arc(draw_ctx, &adsc, &center, 113, 135, 225);
 
     uint32_t step_pct = (g_goal > 0) ? ((g_steps * 100U) / g_goal) : 0U;
     if (step_pct > 100U) step_pct = 100U;
     if (step_pct > 0U) {
         uint16_t step_end = (uint16_t)(135U + (step_pct * 90U) / 100U);
-        adsc.color = lv_color_hex(0x00E676);
+        adsc.color = wf_accent_col();
         lv_draw_arc(draw_ctx, &adsc, &center, 113, 135, step_end);
     }
     draw_arc_scale_ticks(draw_ctx, cx, cy, 108, 116, 135, 90, 4, lv_color_hex(0x050912));
 
     /* 2. Right Bezel Arc: Battery Level (315 deg -> 45 deg, r = 113, width 6, fills upward) */
-    adsc.color = lv_color_hex(0x132238);
+    adsc.color = g_applied_night_red ? lv_color_hex(0x2A0808) : lv_color_hex(0x132238);
     lv_draw_arc(draw_ctx, &adsc, &center, 113, 315, 45);
 
     int bp = (g_batt_pct < 0) ? 0 : (g_batt_pct > 100 ? 100 : g_batt_pct);
@@ -1253,7 +1371,7 @@ static void digital_bg_draw_cb(lv_event_t *e) {
         uint16_t span = (uint16_t)((bp * 90) / 100);
         if (span < 1U) span = 1U;
         uint16_t start_ang = (uint16_t)((45 + 360 - span) % 360);
-        adsc.color = battery_color_for(bp, g_charging);
+        adsc.color = g_applied_night_red ? lv_color_hex(0xCC2020) : battery_color_for(bp, g_charging);
         lv_draw_arc(draw_ctx, &adsc, &center, 113, start_ang, 45);
     }
     draw_arc_scale_ticks(draw_ctx, cx, cy, 108, 116, 315, 90, 4, lv_color_hex(0x050912));
@@ -1261,7 +1379,9 @@ static void digital_bg_draw_cb(lv_event_t *e) {
 
 static void build_face_digital(lv_obj_t *parent) {
     /* Zero-cost 32-bit vertical depth gradient backdrop */
-    build_grad_lut(g_dial_grad, 0x101A30, 0x050912);
+    build_grad_lut(g_dial_grad,
+                   g_applied_night_red ? 0x160202 : 0x101A30,
+                   g_applied_night_red ? 0x040000 : 0x050912);
     g_d_bg = lv_obj_create(parent);
     lv_obj_set_size(g_d_bg, 240, 240);
     lv_obj_center(g_d_bg);
@@ -1277,11 +1397,11 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_obj_t *cal_pill = lv_obj_create(parent);
     lv_obj_set_size(cal_pill, 134, 24);
     lv_obj_align(cal_pill, LV_ALIGN_CENTER, 0, -72);
-    lv_obj_set_style_bg_color(cal_pill, lv_color_hex(0x18233A), 0);
-    lv_obj_set_style_bg_grad_color(cal_pill, lv_color_hex(0x0E1526), 0);
+    lv_obj_set_style_bg_color(cal_pill, g_applied_night_red ? lv_color_hex(0x1E0404) : lv_color_hex(0x18233A), 0);
+    lv_obj_set_style_bg_grad_color(cal_pill, g_applied_night_red ? lv_color_hex(0x0E0202) : lv_color_hex(0x0E1526), 0);
     lv_obj_set_style_bg_grad_dir(cal_pill, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(cal_pill, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(cal_pill, lv_color_hex(0x2E4B73), 0);
+    lv_obj_set_style_border_color(cal_pill, wf_border_col(0x2E4B73), 0);
     lv_obj_set_style_border_width(cal_pill, 1, 0);
     lv_obj_set_style_radius(cal_pill, 12, 0);
     lv_obj_set_style_pad_all(cal_pill, 0, 0);
@@ -1290,13 +1410,13 @@ static void build_face_digital(lv_obj_t *parent) {
     g_d_calendar = lv_label_create(cal_pill);
     lv_obj_set_style_text_font(g_d_calendar, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_d_calendar, 1, 0);
-    lv_obj_set_style_text_color(g_d_calendar, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_text_color(g_d_calendar, wf_accent_col(), 0);
     lv_obj_center(g_d_calendar);
 
     /* Massive 53px Tabular DIN Hero Clock ("12:48" - zero horizontal jitter!) */
     g_d_time_hm = lv_label_create(parent);
     lv_obj_set_style_text_font(g_d_time_hm, &font_din_58, 0);
-    lv_obj_set_style_text_color(g_d_time_hm, lv_color_hex(0xF4F7FC), 0);
+    lv_obj_set_style_text_color(g_d_time_hm, wf_text_col(), 0);
     lv_obj_align(g_d_time_hm, LV_ALIGN_CENTER, 0, -16);
     lv_obj_clear_flag(g_d_time_hm, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1304,36 +1424,36 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_obj_t *rule_l = lv_obj_create(parent);
     lv_obj_set_size(rule_l, 34, 1);
     lv_obj_align(rule_l, LV_ALIGN_CENTER, -54, 24);
-    lv_obj_set_style_bg_color(rule_l, lv_color_hex(0x243654), 0);
+    lv_obj_set_style_bg_color(rule_l, wf_border_col(0x243654), 0);
     lv_obj_set_style_border_width(rule_l, 0, 0);
     lv_obj_clear_flag(rule_l, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *rule_r = lv_obj_create(parent);
     lv_obj_set_size(rule_r, 34, 1);
     lv_obj_align(rule_r, LV_ALIGN_CENTER, 54, 24);
-    lv_obj_set_style_bg_color(rule_r, lv_color_hex(0x243654), 0);
+    lv_obj_set_style_bg_color(rule_r, wf_border_col(0x243654), 0);
     lv_obj_set_style_border_width(rule_r, 0, 0);
     lv_obj_clear_flag(rule_r, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
     g_d_ampm = lv_label_create(parent);
     lv_obj_set_style_text_font(g_d_ampm, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_d_ampm, 1, 0);
-    lv_obj_set_style_text_color(g_d_ampm, lv_color_hex(0xFFB300), 0);
+    lv_obj_set_style_text_color(g_d_ampm, g_applied_night_red ? lv_color_hex(0xCC2222) : lv_color_hex(0xFFB300), 0);
     lv_obj_align(g_d_ampm, LV_ALIGN_CENTER, -16, 24);
     lv_obj_clear_flag(g_d_ampm, LV_OBJ_FLAG_CLICKABLE);
 
     g_d_time_sec = lv_label_create(parent);
     lv_obj_set_style_text_font(g_d_time_sec, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(g_d_time_sec, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_color(g_d_time_sec, wf_accent_col(), 0);
     lv_obj_align(g_d_time_sec, LV_ALIGN_CENTER, 16, 24);
     lv_obj_clear_flag(g_d_time_sec, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Lower Left Metric: Steps (paired with Left Emerald Bezel Arc) */
+    /* Lower Left Metric: Steps (tappable -> Activity tile) */
     lv_obj_t *st_dot = lv_obj_create(parent);
     lv_obj_set_size(st_dot, 6, 6);
     lv_obj_align(st_dot, LV_ALIGN_CENTER, -68, 50);
     lv_obj_set_style_radius(st_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(st_dot, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_bg_color(st_dot, wf_accent_col(), 0);
     lv_obj_set_style_border_width(st_dot, 0, 0);
     lv_obj_clear_flag(st_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
@@ -1341,21 +1461,24 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_label_set_text(st_hdr, "STEPS");
     lv_obj_set_style_text_font(st_hdr, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(st_hdr, 1, 0);
-    lv_obj_set_style_text_color(st_hdr, lv_color_hex(0x78909C), 0);
+    lv_obj_set_style_text_color(st_hdr, wf_muted_col(), 0);
     lv_obj_align(st_hdr, LV_ALIGN_CENTER, -38, 50);
     lv_obj_clear_flag(st_hdr, LV_OBJ_FLAG_CLICKABLE);
 
     g_d_steps_val = lv_label_create(parent);
     lv_obj_set_style_text_font(g_d_steps_val, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(g_d_steps_val, lv_color_white(), 0);
+    lv_obj_set_style_text_color(g_d_steps_val, wf_text_col(), 0);
     lv_obj_align(g_d_steps_val, LV_ALIGN_CENTER, -44, 68);
-    lv_obj_clear_flag(g_d_steps_val, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_d_steps_val, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_d_steps_val, 14);
+    lv_obj_add_event_cb(g_d_steps_val, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_STEPS);
 
     /* Subtle Vertical Center Divider between Steps & Power */
     lv_obj_t *v_div = lv_obj_create(parent);
     lv_obj_set_size(v_div, 1, 30);
     lv_obj_align(v_div, LV_ALIGN_CENTER, 0, 58);
-    lv_obj_set_style_bg_color(v_div, lv_color_hex(0x22334F), 0);
+    lv_obj_set_style_bg_color(v_div, wf_border_col(0x22334F), 0);
     lv_obj_set_style_border_width(v_div, 0, 0);
     lv_obj_clear_flag(v_div, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
@@ -1364,7 +1487,7 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_label_set_text(bt_hdr, "POWER");
     lv_obj_set_style_text_font(bt_hdr, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(bt_hdr, 1, 0);
-    lv_obj_set_style_text_color(bt_hdr, lv_color_hex(0x78909C), 0);
+    lv_obj_set_style_text_color(bt_hdr, wf_muted_col(), 0);
     lv_obj_align(bt_hdr, LV_ALIGN_CENTER, 44, 50);
     lv_obj_clear_flag(bt_hdr, LV_OBJ_FLAG_CLICKABLE);
 
@@ -1374,10 +1497,10 @@ static void build_face_digital(lv_obj_t *parent) {
     g_d_ble_pill = lv_obj_create(parent);
     lv_obj_set_size(g_d_ble_pill, 78, 19);
     lv_obj_align(g_d_ble_pill, LV_ALIGN_CENTER, 0, 94);
-    lv_obj_set_style_bg_color(g_d_ble_pill, lv_color_hex(0x101828), 0);
+    lv_obj_set_style_bg_color(g_d_ble_pill, g_applied_night_red ? lv_color_hex(0x160202) : lv_color_hex(0x101828), 0);
     lv_obj_set_style_bg_opa(g_d_ble_pill, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(g_d_ble_pill, 1, 0);
-    lv_obj_set_style_border_color(g_d_ble_pill, lv_color_hex(0x263856), 0);
+    lv_obj_set_style_border_color(g_d_ble_pill, wf_border_col(0x263856), 0);
     lv_obj_set_style_radius(g_d_ble_pill, 10, 0);
     lv_obj_set_style_pad_all(g_d_ble_pill, 0, 0);
     lv_obj_clear_flag(g_d_ble_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -1385,6 +1508,8 @@ static void build_face_digital(lv_obj_t *parent) {
     g_d_ble_lbl = lv_label_create(g_d_ble_pill);
     lv_obj_set_style_text_font(g_d_ble_lbl, &lv_font_montserrat_12, 0);
     lv_obj_center(g_d_ble_lbl);
+
+    build_shared_overlays(parent, -50);
 }
 
 /* ============================================================================== */
@@ -1453,8 +1578,9 @@ static void orbital_bg_draw_cb(lv_event_t *e) {
         int16_t y2 = (int16_t)(center.y - q14_mul(r_in, c));
 
         int16_t w = cardinal ? 3 : (hour_mk ? 2 : 1);
-        lv_color_t col = cardinal ? lv_color_hex(0x00E5FF)
-                       : (hour_mk ? lv_color_hex(0xB0C4DE) : lv_color_hex(0x2A3B5C));
+        lv_color_t col = cardinal ? wf_accent_col()
+                       : (hour_mk ? (g_applied_night_red ? lv_color_hex(0x992020) : lv_color_hex(0xB0C4DE))
+                                  : (g_applied_night_red ? lv_color_hex(0x3D0A0A) : lv_color_hex(0x2A3B5C)));
         fast_draw_line(draw_ctx, x1, y1, x2, y2, w, col, LV_OPA_COVER);
     }
 
@@ -1465,7 +1591,7 @@ static void orbital_bg_draw_cb(lv_event_t *e) {
         { center.x,                   (lv_coord_t)(center.y - 84) },
         { (lv_coord_t)(center.x - 5), (lv_coord_t)(center.y - 91) },
     };
-    draw_filled_poly(draw_ctx, d12, 4, lv_color_hex(0x00E5FF), LV_OPA_COVER);
+    draw_filled_poly(draw_ctx, d12, 4, wf_accent_col(), LV_OPA_COVER);
 }
 
 static void orbital_hands_draw_cb(lv_event_t *e) {
@@ -1484,7 +1610,7 @@ static void orbital_hands_draw_cb(lv_event_t *e) {
         adsc.opa = LV_OPA_COVER;
         adsc.width = 3;
         adsc.rounded = 1;
-        adsc.color = lv_color_hex(0x00E5FF);
+        adsc.color = wf_accent_col();
         uint16_t end_ang = (uint16_t)((270 + g_sec * 6) % 360);
         lv_draw_arc(draw_ctx, &adsc, &center, 117, 270, end_ang);
     }
@@ -1492,30 +1618,35 @@ static void orbital_hands_draw_cb(lv_event_t *e) {
     int h_deg10 = ((g_hour % 12) * 300) + (g_min * 5);
     int m_deg10 = (g_min * 60) + g_sec;
 
-    /* 3D Faceted Dauphine Hour Hand (bright platinum left / deep slate-blue right) */
+    /* 3D Faceted Dauphine Hour Hand */
     draw_dauphine_hand(draw_ctx, cx, cy, h_deg10, 54, 15, 7,
-                       lv_color_hex(0xF2F7FF), lv_color_hex(0x4F658A));
+                       g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xF2F7FF),
+                       g_applied_night_red ? lv_color_hex(0x881414) : lv_color_hex(0x4F658A));
 
     /* 3D Faceted Dauphine Minute Hand */
     draw_dauphine_hand(draw_ctx, cx, cy, m_deg10, 82, 18, 5,
-                       lv_color_hex(0xFFFFFF), lv_color_hex(0x5E78A3));
+                       g_applied_night_red ? lv_color_hex(0xFF4444) : lv_color_hex(0xFFFFFF),
+                       g_applied_night_red ? lv_color_hex(0x991818) : lv_color_hex(0x5E78A3));
 
-    /* Precision Aerospace Orange-Red Second Hand + Leading Orbital Pip on outer ring */
+    /* Precision Second Hand + Leading Orbital Pip on outer ring */
     draw_second_hand(draw_ctx, cx, cy, g_sec, 90, 22,
-                     lv_color_hex(0xFF5722), 0, 0, lv_color_black());
+                     g_applied_night_red ? lv_color_hex(0xFF1A1A) : lv_color_hex(0xFF5722), 0, 0, lv_color_black());
 
     int16_t pip_x = (int16_t)(cx + q14_mul(115, fast_sin60_q14(g_sec)));
     int16_t pip_y = (int16_t)(cy - q14_mul(115, fast_cos60_q14(g_sec)));
-    draw_circle_dot(draw_ctx, pip_x, pip_y, 3, lv_color_white(), LV_OPA_COVER, 1, lv_color_hex(0x00E5FF));
+    draw_circle_dot(draw_ctx, pip_x, pip_y, 3, wf_text_col(), LV_OPA_COVER, 1, wf_accent_col());
 
     /* Machined Multi-Ring Center Jewel Pinion */
-    draw_circle_dot(draw_ctx, cx, cy, 8, lv_color_hex(0x0B1324), LV_OPA_COVER, 2, lv_color_hex(0x8FA8CC));
-    draw_circle_dot(draw_ctx, cx, cy, 3, lv_color_hex(0x00E5FF), LV_OPA_COVER, 0, lv_color_black());
+    draw_circle_dot(draw_ctx, cx, cy, 8, g_applied_night_red ? lv_color_hex(0x240404) : lv_color_hex(0x0B1324),
+                    LV_OPA_COVER, 2, g_applied_night_red ? lv_color_hex(0xAA2222) : lv_color_hex(0x8FA8CC));
+    draw_circle_dot(draw_ctx, cx, cy, 3, wf_accent_col(), LV_OPA_COVER, 0, lv_color_black());
 }
 
 static void build_face_orbital(lv_obj_t *parent) {
     /* Zero-cost 32-bit vertical depth gradient aerospace backdrop */
-    build_grad_lut(g_dial_grad, 0x0F172B, 0x040710);
+    build_grad_lut(g_dial_grad,
+                   g_applied_night_red ? 0x160202 : 0x0F172B,
+                   g_applied_night_red ? 0x040000 : 0x040710);
     g_o_bg = lv_obj_create(parent);
     lv_obj_set_size(g_o_bg, 240, 240);
     lv_obj_center(g_o_bg);
@@ -1545,17 +1676,21 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_set_style_text_color(g_o_date_lbl, lv_color_hex(0xFFD54F), 0);
     lv_obj_center(g_o_date_lbl);
 
-    /* Compact Matched Weather Pill beneath Date (Meteocon + Live Temp Only for legibility) */
+    /* Compact Matched Weather Pill beneath Date (tappable -> Weather applet) */
     g_o_wx_pill = lv_obj_create(parent);
     lv_obj_set_size(g_o_wx_pill, 70, 22);
     lv_obj_align(g_o_wx_pill, LV_ALIGN_CENTER, 0, -34);
-    lv_obj_set_style_bg_color(g_o_wx_pill, lv_color_hex(0x070C18), 0);
+    lv_obj_set_style_bg_color(g_o_wx_pill, g_applied_night_red ? lv_color_hex(0x120202) : lv_color_hex(0x070C18), 0);
     lv_obj_set_style_bg_opa(g_o_wx_pill, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(g_o_wx_pill, lv_color_hex(0x233859), 0);
+    lv_obj_set_style_border_color(g_o_wx_pill, wf_border_col(0x233859), 0);
     lv_obj_set_style_border_width(g_o_wx_pill, 1, 0);
     lv_obj_set_style_radius(g_o_wx_pill, 11, 0);
     lv_obj_set_style_pad_all(g_o_wx_pill, 0, 0);
-    lv_obj_clear_flag(g_o_wx_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(g_o_wx_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_o_wx_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_o_wx_pill, 6);
+    lv_obj_add_event_cb(g_o_wx_pill, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_WEATHER);
     lv_obj_add_event_cb(g_o_wx_pill, orbital_wx_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* BLE Sync Beveled Micro-Indicator Dot at 9 o'clock inside inner ring */
@@ -1564,18 +1699,22 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_align(g_o_ble_dot, LV_ALIGN_CENTER, -46, 0);
     lv_obj_set_style_radius(g_o_ble_dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(g_o_ble_dot, 2, 0);
-    lv_obj_set_style_border_color(g_o_ble_dot, lv_color_hex(0x1D2F4D), 0);
+    lv_obj_set_style_border_color(g_o_ble_dot, wf_border_col(0x1D2F4D), 0);
     lv_obj_clear_flag(g_o_ble_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    /* Steps Micro-Readout at 3 o'clock inside inner ring */
+    /* Steps Micro-Readout at 3 o'clock inside inner ring (tappable -> Activity tile) */
     g_o_steps_lbl = lv_label_create(parent);
     lv_obj_set_style_text_font(g_o_steps_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(g_o_steps_lbl, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_text_color(g_o_steps_lbl, wf_accent_col(), 0);
     lv_obj_align(g_o_steps_lbl, LV_ALIGN_CENTER, 44, 0);
-    lv_obj_clear_flag(g_o_steps_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_o_steps_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_o_steps_lbl, 10);
+    lv_obj_add_event_cb(g_o_steps_lbl, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_STEPS);
 
     /* Tappable Battery Toggle inside lower inner dial */
     build_tappable_battery(parent, 0, 48, &lv_font_montserrat_14);
+    build_shared_overlays(parent, 26);
 
     /* Top transparent 3D Dauphine hands layer */
     g_canvas_layer = lv_obj_create(parent);
@@ -1646,6 +1785,9 @@ static void clear_widget_ptrs(void) {
     g_canvas_layer = NULL;
     g_bat_touch_btn = NULL;
     g_bat_pct_lbl = NULL;
+    g_dual_tz_lbl = NULL;
+    g_media_pill = NULL;
+    g_media_lbl = NULL;
 
     g_p_dotw = g_p_month = g_p_date_num = NULL;
     g_p_wx_pill = NULL;
@@ -1674,13 +1816,28 @@ static void sync_all_face_data(void) {
     wf_update_steps(g_steps, g_goal);
     wf_update_ble(g_ble_conn);
     wf_update_weather(&g_wx, g_wx_metric);
+    wf_update_media(&g_media);
+}
+
+void wf_set_comp_cb(wf_comp_cb_t on_comp) {
+    g_on_comp = on_comp;
+}
+
+uint32_t wf_get_accent_hex(uint8_t theme_idx) {
+    return accent_palette[(theme_idx < 5U) ? theme_idx : 0U];
 }
 
 void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
     g_root = parent;
     g_on_change = on_change;
     ws_get_weather(&g_wx);
-    g_active_face = ws_get_watch_face();
+    ws_get_media(&g_media);
+    watch_state_t s;
+    ws_get(&s);
+    g_applied_theme = s.accent_theme;
+    g_applied_dual_tz = s.dual_tz_offset_h;
+    g_applied_night_red = ws_is_night_red_active(&s);
+    g_active_face = s.watch_face;
     if (g_active_face >= WF_COUNT) {
         g_active_face = WF_PILOT;
     }
@@ -1689,6 +1846,55 @@ void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
     lv_obj_add_event_cb(g_root, root_long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
     wf_set_face(g_active_face);
+}
+
+void wf_refresh_style(void) {
+    watch_state_t s;
+    ws_get(&s);
+    bool red = ws_is_night_red_active(&s);
+    if (s.accent_theme != g_applied_theme ||
+        s.dual_tz_offset_h != g_applied_dual_tz ||
+        red != g_applied_night_red) {
+        g_applied_theme = s.accent_theme;
+        g_applied_dual_tz = s.dual_tz_offset_h;
+        g_applied_night_red = red;
+        if (g_root) {
+            uint8_t cur = g_active_face;
+            clear_widget_ptrs();
+            lv_obj_clean(g_root);
+            switch (cur) {
+            case WF_DIGITAL: build_face_digital(g_root); break;
+            case WF_ORBITAL: build_face_orbital(g_root); break;
+            case WF_PILOT:
+            default:         build_face_pilot(g_root);   break;
+            }
+            sync_all_face_data();
+            lv_obj_invalidate(g_root);
+        }
+    }
+}
+
+void wf_update_media(const ws_media_t *m) {
+    if (m) {
+        g_media = *m;
+    }
+    if (!g_media_pill || !g_media_lbl) return;
+    if (g_media.valid && g_media.playing) {
+        char buf[44];
+        const char *label = g_media.track[0] ? g_media.track
+                          : (g_media.artist[0] ? g_media.artist : "Playing");
+        snprintf(buf, sizeof(buf), LV_SYMBOL_AUDIO " %.32s", label);
+        lv_label_set_text(g_media_lbl, buf);
+        lv_obj_clear_flag(g_media_pill, LV_OBJ_FLAG_HIDDEN);
+        if (g_d_ble_pill) {
+            lv_obj_add_flag(g_d_ble_pill, LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        lv_obj_add_flag(g_media_pill, LV_OBJ_FLAG_HIDDEN);
+        if (g_d_ble_pill) {
+            lv_obj_clear_flag(g_d_ble_pill, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 void wf_set_face(uint8_t face_id) {
@@ -1771,6 +1977,20 @@ void wf_update_time(int hour, int min, int sec) {
         if (g_canvas_layer) {
             lv_obj_invalidate(g_canvas_layer);
         }
+    }
+
+    if (g_dual_tz_lbl && g_applied_dual_tz != 0) {
+        int h2 = (hour + (int)g_applied_dual_tz + 24) % 24;
+        char dz[20];
+        if (is_12h) {
+            int dh = h2 % 12;
+            if (dh == 0) dh = 12;
+            snprintf(dz, sizeof(dz), "%+dh %d:%02d%c", (int)g_applied_dual_tz,
+                     dh, min, (h2 >= 12) ? 'P' : 'A');
+        } else {
+            snprintf(dz, sizeof(dz), "%+dh %02d:%02d", (int)g_applied_dual_tz, h2, min);
+        }
+        lv_label_set_text(g_dual_tz_lbl, dz);
     }
 }
 

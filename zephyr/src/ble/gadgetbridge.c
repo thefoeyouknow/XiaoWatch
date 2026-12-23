@@ -240,6 +240,30 @@ static void handle_gb_json(const char *json) {
             k_sem_give(actfetch_wake_sem);
         }
         LOG_INF("GB actfetch requested (since=%lld)", ts);
+    } else if (strcmp(type, "calendar") == 0) {
+        ws_cal_event_t ev;
+        memset(&ev, 0, sizeof(ev));
+        int64_t id = 0, ts = 0, dur = 0;
+        (void)get_json_int64(json, "id", &id);
+        (void)get_json_int64(json, "timestamp", &ts);
+        (void)get_json_int64(json, "durationInSeconds", &dur);
+        if (ts > 100000000000LL) {
+            ts /= 1000LL;
+        }
+        ev.id = id;
+        ev.local_ts = ts + ((int64_t)s_tz_min * 60LL);
+        ev.duration_sec = (dur > 0) ? (uint32_t)dur : 0U;
+        ev.all_day = (strstr(json, "\"allDay\":true") != NULL);
+        get_json_str(json, "title", ev.title, sizeof(ev.title));
+        get_json_str(json, "location", ev.location, sizeof(ev.location));
+        ws_cal_upsert(&ev);
+        LOG_INF("GB calendar event: '%s' (id=%lld)", ev.title, (long long)ev.id);
+    } else if (strcmp(type, "calendar-") == 0) {
+        int64_t id = 0;
+        if (get_json_int64(json, "id", &id)) {
+            ws_cal_delete(id);
+            LOG_INF("GB calendar deleted (id=%lld)", (long long)id);
+        }
     } else if (strcmp(type, "find") == 0) {
         if (strstr(json, "\"n\":false")) {
             usonic_stop_all();
@@ -369,6 +393,11 @@ void gadgetbridge_tx_call_action(const char *action) {
     if (!action) return;
     char buf[64];
     gb_send(buf, snprintf(buf, sizeof(buf), "{\"t\":\"call\",\"n\":\"%s\"} \n", action));
+}
+
+void gadgetbridge_tx_force_calendar_sync(void) {
+    const char *msg = "{\"t\":\"force_calendar_sync\"} \n";
+    gb_send(msg, (int)strlen(msg));
 }
 
 void gadgetbridge_set_actfetch_sem(struct k_sem *sem) {
