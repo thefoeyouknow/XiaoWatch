@@ -264,6 +264,9 @@ static void handle_gb_json(const char *json) {
             ws_cal_delete(id);
             LOG_INF("GB calendar deleted (id=%lld)", (long long)id);
         }
+    } else if (strcmp(type, "force_calendar_sync_start") == 0) {
+        gadgetbridge_tx_force_calendar_sync();
+        LOG_INF("GB calendar sync start -> replied with ids:[]");
     } else if (strcmp(type, "find") == 0) {
         if (strstr(json, "\"n\":false")) {
             usonic_stop_all();
@@ -396,7 +399,7 @@ void gadgetbridge_tx_call_action(const char *action) {
 }
 
 void gadgetbridge_tx_force_calendar_sync(void) {
-    const char *msg = "{\"t\":\"force_calendar_sync\"} \n";
+    const char *msg = "{\"t\":\"force_calendar_sync\",\"ids\":[]} \n";
     gb_send(msg, (int)strlen(msg));
 }
 
