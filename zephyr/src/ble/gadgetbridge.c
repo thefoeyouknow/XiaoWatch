@@ -251,9 +251,11 @@ static void handle_gb_json(const char *json) {
             ts /= 1000LL;
         }
         ev.id = id;
-        ev.local_ts = ts + ((int64_t)s_tz_min * 60LL);
+        ev.all_day = (strstr(json, "\"allDay\":true") != NULL) ||
+                     (strstr(json, "\"allDay\":1") != NULL);
+        /* Android/Gadgetbridge all-day events are encoded at 00:00:00 UTC of the event date */
+        ev.local_ts = ev.all_day ? ts : (ts + ((int64_t)s_tz_min * 60LL));
         ev.duration_sec = (dur > 0) ? (uint32_t)dur : 0U;
-        ev.all_day = (strstr(json, "\"allDay\":true") != NULL);
         get_json_str(json, "title", ev.title, sizeof(ev.title));
         get_json_str(json, "location", ev.location, sizeof(ev.location));
         ws_cal_upsert(&ev);
