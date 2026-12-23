@@ -4,6 +4,17 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-23 (Outlook 365-Style Calendar Views + Linked Date Pills)
+### Calendar & Watch Faces
+- **Linked date/calendar pills to Calendar applet** (`watch_faces.h/c`, `ui.c`): added `WF_COMP_CALENDAR` so tapping **Digital**'s `cal_pill`, **Orbital**'s `date_pill`, or **Pilot**'s 3 o'clock `date_box` jumps straight to Calendar on today's date.
+- **Outlook 365-style `[ Day | Wk | Mo ]` Calendar views** (`ui.c`):
+  - **Day:** Pinned `ALL DAY` banner + stacked event cards with vertical left accent bars (`start time + title`), `< / >` steps days, clean empty-state prompt.
+  - **Week:** Direct-drawn 7-column schedule grid (`06:00–22:00`), `all-day` top band, proportional timed event blocks, red `now` bar on today's column, and clickable bottom summary strip.
+  - **Month:** Direct-drawn `7×6` grid with today circle, selected-day outline, and event indicator dots; tapping any day opens it in **Day** view.
+- **Expanded calendar buffer** (`watch_state.h`): bumped `MAX_CAL_EVENTS` from `8` to **`16`** (+704 B RAM) for better Week/Month coverage.
+
+---
+
 ## 2026-12-23 (Group 1 + Group 2 UI/UX Upgrade Bundle — `a007d9b`, `23dcff6`, `e629f07`, `99d7c94`)
 ### Fixes & Polish (`23dcff6`, `e629f07`, `99d7c94`)
 - **Calendar sync JSON & handshake (`23dcff6`):** Fixed `force_calendar_sync` to include `"ids":[]` (eliminating Gadgetbridge malformed JSON warning) and added auto-reply to `force_calendar_sync_start`.

@@ -506,12 +506,23 @@ static lv_obj_t   *g_tmr_pri_lbl = NULL;
 static lv_obj_t   *g_tmr_sec_btn = NULL;
 static lv_obj_t   *g_tmr_sec_lbl = NULL;
 
-/* Lazy Calendar / Agenda Applet State */
-static uint8_t     g_cal_evt_idx = 0U;
-static lv_obj_t   *g_cal_cnt_lbl = NULL;
-static lv_obj_t   *g_cal_when_lbl = NULL;
-static lv_obj_t   *g_cal_title_lbl = NULL;
-static lv_obj_t   *g_cal_loc_lbl = NULL;
+/* Lazy Calendar / Agenda Applet State (Outlook 365-style Day / Week / Month) */
+static uint8_t     g_cal_view_mode = 0U;      /* 0=Day, 1=Week, 2=Month */
+static int16_t     g_cal_sel_y = 2026;
+static uint8_t     g_cal_sel_m = 12U;
+static uint8_t     g_cal_sel_d = 23U;
+static bool        g_cal_date_inited = false;
+static lv_obj_t   *g_cal_seg_day = NULL;
+static lv_obj_t   *g_cal_seg_wk = NULL;
+static lv_obj_t   *g_cal_seg_mo = NULL;
+static lv_obj_t   *g_cal_day_view = NULL;
+static lv_obj_t   *g_cal_week_view = NULL;
+static lv_obj_t   *g_cal_month_view = NULL;
+static lv_obj_t   *g_cal_hdr_lbl = NULL;
+static lv_obj_t   *g_cal_day_canvas = NULL;
+static lv_obj_t   *g_cal_wk_canvas = NULL;
+static lv_obj_t   *g_cal_wk_sum_lbl = NULL;
+static lv_obj_t   *g_cal_mo_canvas = NULL;
 static lv_obj_t   *g_cal_btn_prev = NULL;
 static lv_obj_t   *g_cal_btn_next = NULL;
 
@@ -4941,144 +4952,737 @@ static void build_timer_applet(lv_obj_t *parent) {
     g_tmr_ui_timer = lv_timer_create(timer_ui_tick_cb, 100, NULL);
 }
 
-/* ---------- APPLET 3: CALENDAR / AGENDA (Gadgetbridge t:"calendar") ---------- */
-static void cal_prev_cb(lv_event_t *e) {
-    ARG_UNUSED(e);
-    if (g_cal_evt_idx > 0U) {
-        usonic_play_pattern(USONIC_PAT_CLICK);
-        g_cal_evt_idx--;
+/* ---------- APPLET 3: CALENDAR (Outlook 365-Style Day / Week / Month) ---------- */
+static bool cal_is_leap(int y) {
+    return ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
+}
+
+static uint8_t cal_days_in_month(int y, int m) {
+    static const uint8_t dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m < 1 || m > 12) return 30U;
+    if (m == 2 && cal_is_leap(y)) return 29U;
+    return dim[m - 1];
+}
+
+/* Sakamoto's algorithm: 0=Sun..6=Sat */
+static int cal_weekday(int y, int m, int d) {
+    static const uint8_t t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 3) y -= 1;
+    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
+}
+
+static void cal_step_days(int *y, int *m, int *d, int delta) {
+    while (delta > 0) {
+        (*d)++;
+        if (*d > (int)cal_days_in_month(*y, *m)) {
+            *d = 1;
+            (*m)++;
+            if (*m > 12) { *m = 1; (*y)++; }
+        }
+        delta--;
+    }
+    while (delta < 0) {
+        (*d)--;
+        if (*d < 1) {
+            (*m)--;
+            if (*m < 1) { *m = 12; (*y)--; }
+            *d = (int)cal_days_in_month(*y, *m);
+        }
+        delta++;
+    }
+}
+
+static void cal_step_months(int *y, int *m, int *d, int delta) {
+    *m += delta;
+    while (*m > 12) { *m -= 12; (*y)++; }
+    while (*m < 1)  { *m += 12; (*y)--; }
+    int maxd = (int)cal_days_in_month(*y, *m);
+    if (*d > maxd) *d = maxd;
+}
+
+static void cal_get_today(int *y, int *m, int *d, int *hour, int *min) {
+    watch_state_t s;
+    ws_get(&s);
+    if (s.time_valid) {
+        *y = s.time.tm_year + 1900;
+        *m = s.time.tm_mon + 1;
+        *d = s.time.tm_mday;
+        if (hour) *hour = s.time.tm_hour;
+        if (min)  *min  = s.time.tm_min;
+    } else {
+        *y = 2026; *m = 12; *d = 23;
+        if (hour) *hour = 12;
+        if (min)  *min  = 0;
+    }
+}
+
+static void cal_ev_ymd(const ws_cal_event_t *ev, int *y, int *m, int *d, int *hm) {
+    time_t t = (time_t)ev->local_ts;
+    struct tm tm_ev;
+    gmtime_r(&t, &tm_ev);
+    *y = tm_ev.tm_year + 1900;
+    *m = tm_ev.tm_mon + 1;
+    *d = tm_ev.tm_mday;
+    if (hm) *hm = tm_ev.tm_hour * 60 + tm_ev.tm_min;
+}
+
+static bool cal_same_ymd(int y1, int m1, int d1, int y2, int m2, int d2) {
+    return (y1 == y2 && m1 == m2 && d1 == d2);
+}
+
+static uint8_t cal_count_events_on(int y, int m, int d, bool *has_all_day) {
+    uint8_t total = ws_cal_count();
+    uint8_t found = 0U;
+    if (has_all_day) *has_all_day = false;
+    for (uint8_t i = 0; i < total; i++) {
+        ws_cal_event_t ev;
+        if (!ws_cal_get_at(i, &ev)) continue;
+        int ey, em, ed;
+        cal_ev_ymd(&ev, &ey, &em, &ed, NULL);
+        if (cal_same_ymd(ey, em, ed, y, m, d)) {
+            found++;
+            if (ev.all_day && has_all_day) *has_all_day = true;
+        }
+    }
+    return found;
+}
+
+static void cal_fmt_time_short(int hm, bool is_12h, char *out, size_t cap) {
+    int hh = (hm / 60) % 24;
+    int mm = hm % 60;
+    if (is_12h) {
+        int h12 = hh % 12;
+        if (h12 == 0) h12 = 12;
+        if (mm == 0) {
+            snprintf(out, cap, "%d%c", h12, (hh >= 12) ? 'P' : 'A');
+        } else {
+            snprintf(out, cap, "%d:%02d%c", h12, mm, (hh >= 12) ? 'P' : 'A');
+        }
+    } else {
+        snprintf(out, cap, "%02d:%02d", hh, mm);
+    }
+}
+
+/* Direct-drawn Outlook 365 Day View: pinned All-Day banner + stacked left-bar event cards */
+static void cal_day_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx) return;
+
+    int16_t ox = (int16_t)obj->coords.x1;
+    int16_t oy = (int16_t)obj->coords.y1;
+    int16_t ow = (int16_t)(obj->coords.x2 - obj->coords.x1 + 1);
+    int16_t oh = (int16_t)(obj->coords.y2 - obj->coords.y1 + 1);
+
+    uint8_t total = ws_cal_count();
+    bool is_12h = ws_get_time_format_12h();
+    ws_cal_event_t allday[2];
+    uint8_t n_ad = 0U;
+    ws_cal_event_t timed[4];
+    uint8_t n_tm = 0U;
+    uint8_t total_today = 0U;
+
+    for (uint8_t i = 0; i < total; i++) {
+        ws_cal_event_t ev;
+        if (!ws_cal_get_at(i, &ev)) continue;
+        int ey, em, ed;
+        cal_ev_ymd(&ev, &ey, &em, &ed, NULL);
+        if (!cal_same_ymd(ey, em, ed, g_cal_sel_y, g_cal_sel_m, g_cal_sel_d)) continue;
+        total_today++;
+        if (ev.all_day) {
+            if (n_ad < 2U) allday[n_ad++] = ev;
+        } else {
+            if (n_tm < 4U) timed[n_tm++] = ev;
+        }
+    }
+
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.font = &lv_font_montserrat_12;
+    ld.flag = LV_TEXT_FLAG_NONE;
+
+    if (total_today == 0U) {
+        ld.align = LV_TEXT_ALIGN_CENTER;
+        ld.color = lv_color_hex(0x6D82A3);
+        lv_area_t ta = { ox, (lv_coord_t)(oy + 22), (lv_coord_t)(ox + ow - 1), (lv_coord_t)(oy + 40) };
+        lv_draw_label(draw_ctx, &ld, &ta, "No events scheduled", NULL);
+        ld.color = lv_color_hex(0x4E6280);
+        lv_area_t tb = { ox, (lv_coord_t)(oy + 44), (lv_coord_t)(ox + ow - 1), (lv_coord_t)(oy + 62) };
+        lv_draw_label(draw_ctx, &ld, &tb, (total == 0U) ? "Tap Sync to pull from phone" : "Free day", NULL);
+        return;
+    }
+
+    int16_t cur_y = oy;
+
+    /* Pinned Outlook All-Day Banner */
+    if (n_ad > 0U) {
+        rd.radius = 5;
+        rd.bg_color = lv_color_hex(0x102A44);
+        rd.border_width = 0;
+        lv_area_t ad_area = { (lv_coord_t)(ox + 4), cur_y, (lv_coord_t)(ox + ow - 5), (lv_coord_t)(cur_y + 18) };
+        lv_draw_rect(draw_ctx, &rd, &ad_area);
+
+        rd.radius = 2;
+        rd.bg_color = lv_color_hex(0x42A5F5);
+        lv_area_t bar = { (lv_coord_t)(ox + 4), cur_y, (lv_coord_t)(ox + 7), (lv_coord_t)(cur_y + 18) };
+        lv_draw_rect(draw_ctx, &rd, &bar);
+
+        char ad_txt[48];
+        if (n_ad > 1U) {
+            snprintf(ad_txt, sizeof(ad_txt), "ALL DAY: %.20s (+%u)", allday[0].title, (unsigned)(n_ad - 1U));
+        } else {
+            snprintf(ad_txt, sizeof(ad_txt), "ALL DAY: %.24s", allday[0].title[0] ? allday[0].title : "(Untitled)");
+        }
+        ld.align = LV_TEXT_ALIGN_LEFT;
+        ld.color = lv_color_hex(0xBBDEFB);
+        lv_area_t ta = { (lv_coord_t)(ox + 12), (lv_coord_t)(cur_y + 2), (lv_coord_t)(ox + ow - 8), (lv_coord_t)(cur_y + 17) };
+        lv_draw_label(draw_ctx, &ld, &ta, ad_txt, NULL);
+        cur_y += 23;
+    }
+
+    /* Stacked Outlook-style Timed Event Cards with Left Accent Bar */
+    uint8_t max_cards = (n_ad > 0U) ? 2U : 3U;
+    int16_t card_h = (n_ad > 0U) ? 28 : 26;
+    static const uint32_t bar_cols[3] = { 0x00B8D4, 0xFFB300, 0x7C4DFF };
+
+    for (uint8_t i = 0; i < n_tm && i < max_cards; i++) {
+        if (cur_y + card_h > oy + oh) break;
+        int ey, em, ed, hm = 0;
+        cal_ev_ymd(&timed[i], &ey, &em, &ed, &hm);
+
+        rd.radius = 5;
+        rd.bg_color = lv_color_hex(0x0E1A2E);
+        rd.border_color = lv_color_hex(0x1E3252);
+        rd.border_width = 1;
+        lv_area_t ca = { (lv_coord_t)(ox + 4), cur_y, (lv_coord_t)(ox + ow - 5), (lv_coord_t)(cur_y + card_h - 1) };
+        lv_draw_rect(draw_ctx, &rd, &ca);
+
+        rd.radius = 2;
+        rd.bg_color = lv_color_hex(bar_cols[i % 3U]);
+        rd.border_width = 0;
+        lv_area_t bar = { (lv_coord_t)(ox + 4), cur_y, (lv_coord_t)(ox + 7), (lv_coord_t)(cur_y + card_h - 1) };
+        lv_draw_rect(draw_ctx, &rd, &bar);
+
+        char tbuf[10];
+        cal_fmt_time_short(hm, is_12h, tbuf, sizeof(tbuf));
+        ld.align = LV_TEXT_ALIGN_LEFT;
+        ld.color = lv_color_hex(0x64B5F6);
+        lv_area_t tm_a = { (lv_coord_t)(ox + 12), (lv_coord_t)(cur_y + 5), (lv_coord_t)(ox + 54), (lv_coord_t)(cur_y + 20) };
+        lv_draw_label(draw_ctx, &ld, &tm_a, tbuf, NULL);
+
+        ld.color = lv_color_white();
+        lv_area_t ti_a = { (lv_coord_t)(ox + 56), (lv_coord_t)(cur_y + 5), (lv_coord_t)(ox + ow - 8), (lv_coord_t)(cur_y + 20) };
+        lv_draw_label(draw_ctx, &ld, &ti_a, timed[i].title[0] ? timed[i].title : "(Untitled)", NULL);
+
+        cur_y += (int16_t)(card_h + 4);
+    }
+
+    if (n_tm > max_cards) {
+        char more[20];
+        snprintf(more, sizeof(more), "+%u more", (unsigned)(n_tm - max_cards));
+        ld.align = LV_TEXT_ALIGN_CENTER;
+        ld.color = lv_color_hex(0x7D96BA);
+        lv_area_t ma = { ox, (lv_coord_t)(oy + oh - 15), (lv_coord_t)(ox + ow - 1), (lv_coord_t)(oy + oh) };
+        lv_draw_label(draw_ctx, &ld, &ma, more, NULL);
+    }
+}
+
+/* Direct-drawn Outlook 365 Week View: 7-col time-block grid (06:00-22:00) + all-day band + now-line */
+static void cal_week_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx) return;
+
+    int16_t ox = (int16_t)obj->coords.x1;
+    int16_t oy = (int16_t)obj->coords.y1;
+    const int16_t col_w = 28; /* 7 * 28 = 196 */
+    const int16_t hdr_h = 28;
+    const int16_t ad_y  = (int16_t)(oy + hdr_h + 1);
+    const int16_t grid_y = (int16_t)(ad_y + 6);
+    const int16_t grid_h = 48; /* 06:00..22:00 = 16h -> 3 px/hour */
+
+    int ty, tm, td, now_h, now_m;
+    cal_get_today(&ty, &tm, &td, &now_h, &now_m);
+
+    /* Find Sunday of selected week */
+    int wy = g_cal_sel_y, wm = g_cal_sel_m, wd = g_cal_sel_d;
+    int swd = cal_weekday(wy, wm, wd);
+    cal_step_days(&wy, &wm, &wd, -swd);
+
+    static const char *const wletters[7] = { "S", "M", "T", "W", "T", "F", "S" };
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.font = &lv_font_montserrat_12;
+    ld.align = LV_TEXT_ALIGN_CENTER;
+
+    /* Subtle horizontal hour reference lines (06:00, 12:00, 18:00, 22:00) */
+    lv_color_t line_c = lv_color_hex(0x18263D);
+    rd.radius = 0;
+    rd.border_width = 0;
+    rd.bg_color = line_c;
+    static const int16_t hr_offs[4] = { 0, 18, 36, 47 };
+    for (int i = 0; i < 4; i++) {
+        lv_area_t la = { ox, (lv_coord_t)(grid_y + hr_offs[i]), (lv_coord_t)(ox + 195), (lv_coord_t)(grid_y + hr_offs[i]) };
+        lv_draw_rect(draw_ctx, &rd, &la);
+    }
+
+    int cy = wy, cm = wm, cd = wd;
+    uint8_t total = ws_cal_count();
+    for (int col = 0; col < 7; col++) {
+        int16_t cx0 = (int16_t)(ox + col * col_w);
+        bool is_today = cal_same_ymd(cy, cm, cd, ty, tm, td);
+        bool is_sel   = cal_same_ymd(cy, cm, cd, g_cal_sel_y, g_cal_sel_m, g_cal_sel_d);
+
+        /* Subtle selected column wash */
+        if (is_sel) {
+            rd.radius = 4;
+            rd.bg_color = lv_color_hex(0x0E1F38);
+            rd.border_width = 0;
+            lv_area_t sc = { (lv_coord_t)(cx0 + 1), oy, (lv_coord_t)(cx0 + col_w - 2), (lv_coord_t)(grid_y + grid_h - 1) };
+            lv_draw_rect(draw_ctx, &rd, &sc);
+        }
+
+        /* Weekday initial */
+        ld.color = is_today ? lv_color_hex(0x64B5F6) : lv_color_hex(0x7084A4);
+        lv_area_t wl = { cx0, oy, (lv_coord_t)(cx0 + col_w - 1), (lv_coord_t)(oy + 12) };
+        lv_draw_label(draw_ctx, &ld, &wl, wletters[col], NULL);
+
+        /* Day number badge (today = filled blue pill, selected = outline ring) */
+        if (is_today) {
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_color = lv_color_hex(0x1E88E5);
+            rd.border_width = 0;
+            lv_area_t ba = { (lv_coord_t)(cx0 + 5), (lv_coord_t)(oy + 12), (lv_coord_t)(cx0 + col_w - 6), (lv_coord_t)(oy + 27) };
+            lv_draw_rect(draw_ctx, &rd, &ba);
+        } else if (is_sel) {
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_color = lv_color_hex(0x0E1F38);
+            rd.border_color = lv_color_hex(0x64B5F6);
+            rd.border_width = 1;
+            lv_area_t ba = { (lv_coord_t)(cx0 + 5), (lv_coord_t)(oy + 12), (lv_coord_t)(cx0 + col_w - 6), (lv_coord_t)(oy + 27) };
+            lv_draw_rect(draw_ctx, &rd, &ba);
+        }
+        char db[4];
+        snprintf(db, sizeof(db), "%d", cd);
+        ld.color = is_today ? lv_color_white() : (is_sel ? lv_color_hex(0xBBDEFB) : lv_color_hex(0xC5D1E5));
+        lv_area_t dl = { cx0, (lv_coord_t)(oy + 13), (lv_coord_t)(cx0 + col_w - 1), (lv_coord_t)(oy + 27) };
+        lv_draw_label(draw_ctx, &ld, &dl, db, NULL);
+
+        /* Column events: all-day band + proportional timed Outlook blocks */
+        for (uint8_t i = 0; i < total; i++) {
+            ws_cal_event_t ev;
+            if (!ws_cal_get_at(i, &ev)) continue;
+            int ey, em, ed, hm = 0;
+            cal_ev_ymd(&ev, &ey, &em, &ed, &hm);
+            if (!cal_same_ymd(ey, em, ed, cy, cm, cd)) continue;
+
+            if (ev.all_day) {
+                rd.radius = 2;
+                rd.bg_color = lv_color_hex(0x42A5F5);
+                rd.border_width = 0;
+                lv_area_t ab = { (lv_coord_t)(cx0 + 3), ad_y, (lv_coord_t)(cx0 + col_w - 4), (lv_coord_t)(ad_y + 3) };
+                lv_draw_rect(draw_ctx, &rd, &ab);
+            } else {
+                int s_min = hm - 360; /* relative to 06:00 */
+                if (s_min < 0) s_min = 0;
+                if (s_min > 930) s_min = 930;
+                int dur_m = (ev.duration_sec >= 900U) ? (int)(ev.duration_sec / 60U) : 60;
+                int16_t y1 = (int16_t)(grid_y + (s_min * grid_h) / 960);
+                int16_t h = (int16_t)((dur_m * grid_h) / 960);
+                if (h < 5) h = 5;
+                int16_t y2 = (int16_t)(y1 + h);
+                if (y2 > grid_y + grid_h - 1) y2 = (int16_t)(grid_y + grid_h - 1);
+
+                rd.radius = 2;
+                rd.bg_color = lv_color_hex(0x00B8D4);
+                rd.border_width = 0;
+                lv_area_t eb = { (lv_coord_t)(cx0 + 5), y1, (lv_coord_t)(cx0 + col_w - 6), y2 };
+                lv_draw_rect(draw_ctx, &rd, &eb);
+            }
+        }
+
+        /* Current time horizontal bar on today's column */
+        if (is_today) {
+            int nm = (now_h * 60 + now_m) - 360;
+            if (nm >= 0 && nm <= 960) {
+                int16_t ny = (int16_t)(grid_y + (nm * grid_h) / 960);
+                rd.radius = 0;
+                rd.bg_color = lv_color_hex(0xFF5252);
+                rd.border_width = 0;
+                lv_area_t nl = { (lv_coord_t)(cx0 + 2), ny, (lv_coord_t)(cx0 + col_w - 3), (lv_coord_t)(ny + 1) };
+                lv_draw_rect(draw_ctx, &rd, &nl);
+            }
+        }
+
+        /* Subtle vertical column divider */
+        if (col > 0) {
+            rd.radius = 0;
+            rd.bg_color = lv_color_hex(0x132033);
+            rd.border_width = 0;
+            lv_area_t vl = { cx0, grid_y, cx0, (lv_coord_t)(grid_y + grid_h - 1) };
+            lv_draw_rect(draw_ctx, &rd, &vl);
+        }
+
+        cal_step_days(&cy, &cm, &cd, 1);
+    }
+}
+
+/* Direct-drawn Month View: 7x6 grid with today circle & event-day indicator dots */
+static void cal_month_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx) return;
+
+    int16_t ox = (int16_t)obj->coords.x1;
+    int16_t oy = (int16_t)obj->coords.y1;
+    const int16_t col_w = 28; /* 7 * 28 = 196 */
+    const int16_t row_h = 13;
+
+    int ty, tm, td;
+    cal_get_today(&ty, &tm, &td, NULL, NULL);
+
+    static const char *const wletters[7] = { "S", "M", "T", "W", "T", "F", "S" };
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.font = &lv_font_montserrat_12;
+    ld.align = LV_TEXT_ALIGN_CENTER;
+
+    ld.color = lv_color_hex(0x6C82A4);
+    for (int c = 0; c < 7; c++) {
+        lv_area_t wa = { (lv_coord_t)(ox + c * col_w), oy, (lv_coord_t)(ox + (c + 1) * col_w - 1), (lv_coord_t)(oy + 12) };
+        lv_draw_label(draw_ctx, &ld, &wa, wletters[c], NULL);
+    }
+
+    int first_wd = cal_weekday(g_cal_sel_y, g_cal_sel_m, 1);
+    int dim = (int)cal_days_in_month(g_cal_sel_y, g_cal_sel_m);
+
+    for (int day = 1; day <= dim; day++) {
+        int slot = first_wd + (day - 1);
+        int row = slot / 7;
+        int col = slot % 7;
+        if (row >= 6) break;
+
+        int16_t cx0 = (int16_t)(ox + col * col_w);
+        int16_t ry0 = (int16_t)(oy + 14 + row * row_h);
+        bool is_today = cal_same_ymd(g_cal_sel_y, g_cal_sel_m, day, ty, tm, td);
+        bool is_sel = (day == g_cal_sel_d);
+        bool has_ad = false;
+        uint8_t ev_cnt = cal_count_events_on(g_cal_sel_y, g_cal_sel_m, day, &has_ad);
+
+        if (is_today) {
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_color = lv_color_hex(0x1E88E5);
+            rd.border_width = 0;
+            lv_area_t ba = { (lv_coord_t)(cx0 + 5), ry0, (lv_coord_t)(cx0 + col_w - 6), (lv_coord_t)(ry0 + row_h - 1) };
+            lv_draw_rect(draw_ctx, &rd, &ba);
+        } else if (is_sel) {
+            rd.radius = LV_RADIUS_CIRCLE;
+            rd.bg_color = lv_color_hex(0x0E1F38);
+            rd.border_color = lv_color_hex(0x64B5F6);
+            rd.border_width = 1;
+            lv_area_t ba = { (lv_coord_t)(cx0 + 5), ry0, (lv_coord_t)(cx0 + col_w - 6), (lv_coord_t)(ry0 + row_h - 1) };
+            lv_draw_rect(draw_ctx, &rd, &ba);
+        }
+
+        char db[4];
+        snprintf(db, sizeof(db), "%d", day);
+        ld.color = is_today ? lv_color_white() : ((ev_cnt > 0U) ? lv_color_hex(0x90CAF9) : lv_color_hex(0xB8C6DC));
+        lv_area_t da = { cx0, ry0, (lv_coord_t)(cx0 + col_w - 1), (lv_coord_t)(ry0 + row_h) };
+        lv_draw_label(draw_ctx, &ld, &da, db, NULL);
+
+        if (ev_cnt > 0U) {
+            rd.radius = 1;
+            rd.bg_color = has_ad ? lv_color_hex(0x42A5F5) : lv_color_hex(0x00E5FF);
+            rd.border_width = 0;
+            lv_area_t dot = { (lv_coord_t)(cx0 + 11), (lv_coord_t)(ry0 + row_h - 1),
+                              (lv_coord_t)(cx0 + 16), (lv_coord_t)(ry0 + row_h) };
+            lv_draw_rect(draw_ctx, &rd, &dot);
+        }
+    }
+}
+
+static void cal_set_view(uint8_t mode) {
+    g_cal_view_mode = (mode <= 2U) ? mode : 0U;
+    if (g_cal_day_view)   { if (g_cal_view_mode == 0U) lv_obj_clear_flag(g_cal_day_view, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_cal_day_view, LV_OBJ_FLAG_HIDDEN); }
+    if (g_cal_week_view)  { if (g_cal_view_mode == 1U) lv_obj_clear_flag(g_cal_week_view, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_cal_week_view, LV_OBJ_FLAG_HIDDEN); }
+    if (g_cal_month_view) { if (g_cal_view_mode == 2U) lv_obj_clear_flag(g_cal_month_view, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(g_cal_month_view, LV_OBJ_FLAG_HIDDEN); }
+    set_seg_active(g_cal_seg_day, g_cal_view_mode == 0U, 0x42A5F5, 0x1E88E5);
+    set_seg_active(g_cal_seg_wk,  g_cal_view_mode == 1U, 0x42A5F5, 0x1E88E5);
+    set_seg_active(g_cal_seg_mo,  g_cal_view_mode == 2U, 0x42A5F5, 0x1E88E5);
+    ui_refresh_calendar();
+}
+
+static void cal_trough_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    cal_set_view((uint8_t)trough_hit_idx(obj, 3));
+}
+
+static void cal_wk_click_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!obj || !indev) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    int col = (pt.x - obj->coords.x1) / 28;
+    if (col < 0) col = 0;
+    if (col > 6) col = 6;
+
+    int wy = g_cal_sel_y, wm = g_cal_sel_m, wd = g_cal_sel_d;
+    int swd = cal_weekday(wy, wm, wd);
+    cal_step_days(&wy, &wm, &wd, col - swd);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    if (cal_same_ymd(wy, wm, wd, g_cal_sel_y, g_cal_sel_m, g_cal_sel_d)) {
+        cal_set_view(0U); /* Second tap on selected day opens Outlook Day view */
+    } else {
+        g_cal_sel_y = (int16_t)wy;
+        g_cal_sel_m = (uint8_t)wm;
+        g_cal_sel_d = (uint8_t)wd;
         ui_refresh_calendar();
     }
 }
 
+static void cal_wk_sum_click_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    cal_set_view(0U);
+}
+
+static void cal_mo_click_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!obj || !indev) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+    int col = (pt.x - obj->coords.x1) / 28;
+    int row = (pt.y - obj->coords.y1 - 14) / 13;
+    if (col < 0 || col > 6 || row < 0 || row > 5) return;
+    int first_wd = cal_weekday(g_cal_sel_y, g_cal_sel_m, 1);
+    int day = row * 7 + col - first_wd + 1;
+    int dim = (int)cal_days_in_month(g_cal_sel_y, g_cal_sel_m);
+    if (day < 1 || day > dim) return;
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    g_cal_sel_d = (uint8_t)day;
+    cal_set_view(0U);
+}
+
+static void cal_prev_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    int y = g_cal_sel_y, m = g_cal_sel_m, d = g_cal_sel_d;
+    if (g_cal_view_mode == 0U)      cal_step_days(&y, &m, &d, -1);
+    else if (g_cal_view_mode == 1U) cal_step_days(&y, &m, &d, -7);
+    else                            cal_step_months(&y, &m, &d, -1);
+    g_cal_sel_y = (int16_t)y; g_cal_sel_m = (uint8_t)m; g_cal_sel_d = (uint8_t)d;
+    ui_refresh_calendar();
+}
+
 static void cal_next_cb(lv_event_t *e) {
     ARG_UNUSED(e);
-    uint8_t cnt = ws_cal_count();
-    if (cnt > 0U && g_cal_evt_idx + 1U < cnt) {
-        usonic_play_pattern(USONIC_PAT_CLICK);
-        g_cal_evt_idx++;
-        ui_refresh_calendar();
-    }
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    int y = g_cal_sel_y, m = g_cal_sel_m, d = g_cal_sel_d;
+    if (g_cal_view_mode == 0U)      cal_step_days(&y, &m, &d, 1);
+    else if (g_cal_view_mode == 1U) cal_step_days(&y, &m, &d, 7);
+    else                            cal_step_months(&y, &m, &d, 1);
+    g_cal_sel_y = (int16_t)y; g_cal_sel_m = (uint8_t)m; g_cal_sel_d = (uint8_t)d;
+    ui_refresh_calendar();
 }
 
 static void cal_sync_cb(lv_event_t *e) {
     ARG_UNUSED(e);
     usonic_play_pattern(USONIC_PAT_CLICK);
     gadgetbridge_tx_force_calendar_sync();
-    if (g_cal_cnt_lbl) {
-        lv_label_set_text(g_cal_cnt_lbl, "Syncing...");
+    if (g_cal_hdr_lbl) {
+        lv_label_set_text(g_cal_hdr_lbl, "Syncing...");
     }
 }
 
 void ui_refresh_calendar(void) {
     ui_refresh_launcher_subs();
-    if (g_active_applet != APPLET_CALENDAR || !g_cal_title_lbl) return;
+    if (g_active_applet != APPLET_CALENDAR || !g_cal_hdr_lbl) return;
 
-    uint8_t cnt = ws_cal_count();
-    if (cnt == 0U) {
-        g_cal_evt_idx = 0U;
-        if (g_cal_cnt_lbl)   lv_label_set_text(g_cal_cnt_lbl, "0 Events");
-        if (g_cal_when_lbl)  lv_label_set_text(g_cal_when_lbl, "Gadgetbridge Sync");
-        if (g_cal_title_lbl) lv_label_set_text(g_cal_title_lbl, "No Upcoming Events");
-        if (g_cal_loc_lbl)   lv_label_set_text(g_cal_loc_lbl, "Enable Sync Calendar in GB");
-        if (g_cal_btn_prev)  lv_obj_set_style_opa(g_cal_btn_prev, LV_OPA_30, 0);
-        if (g_cal_btn_next)  lv_obj_set_style_opa(g_cal_btn_next, LV_OPA_30, 0);
-        return;
-    }
-
-    if (g_cal_evt_idx >= cnt) g_cal_evt_idx = (uint8_t)(cnt - 1U);
-
-    ws_cal_event_t ev;
-    if (!ws_cal_get_at(g_cal_evt_idx, &ev)) return;
-
+    static const char *const mons[12] = {
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+        "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+    };
+    static const char *const wdays[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+    int mi = (g_cal_sel_m >= 1U && g_cal_sel_m <= 12U) ? (g_cal_sel_m - 1U) : 0;
     char buf[40];
-    if (g_cal_cnt_lbl) {
-        snprintf(buf, sizeof(buf), "%u / %u", (unsigned)(g_cal_evt_idx + 1U), (unsigned)cnt);
-        lv_label_set_text(g_cal_cnt_lbl, buf);
-    }
 
-    if (g_cal_when_lbl) {
-        static const char *const mons[12] = {
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-        };
-        time_t t = (time_t)ev.local_ts;
-        struct tm tm_ev;
-        gmtime_r(&t, &tm_ev);
-        int mi = (tm_ev.tm_mon >= 0 && tm_ev.tm_mon < 12) ? tm_ev.tm_mon : 0;
-        if (ev.all_day) {
-            snprintf(buf, sizeof(buf), "%s %d  All Day", mons[mi], tm_ev.tm_mday);
-        } else if (ws_get_time_format_12h()) {
-            int h12 = tm_ev.tm_hour % 12;
-            if (h12 == 0) h12 = 12;
-            snprintf(buf, sizeof(buf), "%s %d  %d:%02d%c",
-                     mons[mi], tm_ev.tm_mday, h12, tm_ev.tm_min,
-                     (tm_ev.tm_hour >= 12) ? 'P' : 'A');
+    if (g_cal_view_mode == 0U) {
+        int wd = cal_weekday(g_cal_sel_y, g_cal_sel_m, g_cal_sel_d);
+        int ty, tm, td;
+        cal_get_today(&ty, &tm, &td, NULL, NULL);
+        if (cal_same_ymd(g_cal_sel_y, g_cal_sel_m, g_cal_sel_d, ty, tm, td)) {
+            snprintf(buf, sizeof(buf), "TODAY  %s %d", mons[mi], (int)g_cal_sel_d);
         } else {
-            snprintf(buf, sizeof(buf), "%s %d  %02d:%02d",
-                     mons[mi], tm_ev.tm_mday, tm_ev.tm_hour, tm_ev.tm_min);
+            snprintf(buf, sizeof(buf), "%s  %s %d", wdays[wd], mons[mi], (int)g_cal_sel_d);
         }
-        lv_label_set_text(g_cal_when_lbl, buf);
-    }
+        lv_label_set_text(g_cal_hdr_lbl, buf);
+        if (g_cal_day_canvas) lv_obj_invalidate(g_cal_day_canvas);
+    } else if (g_cal_view_mode == 1U) {
+        int wy = g_cal_sel_y, wm = g_cal_sel_m, wd = g_cal_sel_d;
+        cal_step_days(&wy, &wm, &wd, -cal_weekday(wy, wm, wd));
+        int ey = wy, em = wm, ed = wd;
+        cal_step_days(&ey, &em, &ed, 6);
+        snprintf(buf, sizeof(buf), "%s %d - %s %d", mons[wm - 1], wd, mons[em - 1], ed);
+        lv_label_set_text(g_cal_hdr_lbl, buf);
+        if (g_cal_wk_canvas) lv_obj_invalidate(g_cal_wk_canvas);
 
-    if (g_cal_title_lbl) {
-        lv_label_set_text(g_cal_title_lbl, ev.title[0] ? ev.title : "(Untitled)");
-    }
-    if (g_cal_loc_lbl) {
-        lv_label_set_text(g_cal_loc_lbl, ev.location[0] ? ev.location : "");
-    }
-    if (g_cal_btn_prev) {
-        lv_obj_set_style_opa(g_cal_btn_prev, (g_cal_evt_idx > 0U) ? LV_OPA_COVER : LV_OPA_30, 0);
-    }
-    if (g_cal_btn_next) {
-        lv_obj_set_style_opa(g_cal_btn_next, (g_cal_evt_idx + 1U < cnt) ? LV_OPA_COVER : LV_OPA_30, 0);
+        if (g_cal_wk_sum_lbl) {
+            uint8_t total = ws_cal_count();
+            uint8_t cnt = 0U;
+            const char *first_title = NULL;
+            for (uint8_t i = 0; i < total; i++) {
+                ws_cal_event_t ev;
+                if (!ws_cal_get_at(i, &ev)) continue;
+                int evy, evm, evd;
+                cal_ev_ymd(&ev, &evy, &evm, &evd, NULL);
+                if (cal_same_ymd(evy, evm, evd, g_cal_sel_y, g_cal_sel_m, g_cal_sel_d)) {
+                    if (!first_title) first_title = ev.title;
+                    cnt++;
+                }
+            }
+            if (cnt == 0U) {
+                snprintf(buf, sizeof(buf), "%s %d: Free", wdays[cal_weekday(g_cal_sel_y, g_cal_sel_m, g_cal_sel_d)], (int)g_cal_sel_d);
+            } else if (cnt == 1U && first_title && first_title[0]) {
+                snprintf(buf, sizeof(buf), "%d: %.20s", (int)g_cal_sel_d, first_title);
+            } else {
+                snprintf(buf, sizeof(buf), "%d: %u events (tap)", (int)g_cal_sel_d, (unsigned)cnt);
+            }
+            lv_label_set_text(g_cal_wk_sum_lbl, buf);
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "%s %d", mons[mi], (int)g_cal_sel_y);
+        lv_label_set_text(g_cal_hdr_lbl, buf);
+        if (g_cal_mo_canvas) lv_obj_invalidate(g_cal_mo_canvas);
     }
 }
 
 static void build_calendar_applet(lv_obj_t *parent) {
     add_applet_backdrop(parent, 0x42A5F5);
 
-    lv_obj_t *title = lv_label_create(parent);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_letter_space(title, 2, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0x42A5F5), 0);
-    lv_label_set_text(title, "CALENDAR");
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 22);
+    if (!g_cal_date_inited) {
+        int ty, tm, td;
+        cal_get_today(&ty, &tm, &td, NULL, NULL);
+        g_cal_sel_y = (int16_t)ty;
+        g_cal_sel_m = (uint8_t)tm;
+        g_cal_sel_d = (uint8_t)td;
+        g_cal_date_inited = true;
+    }
 
-    g_cal_cnt_lbl = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_cal_cnt_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(g_cal_cnt_lbl, lv_color_hex(0x7D8CA8), 0);
-    lv_label_set_text(g_cal_cnt_lbl, "0 Events");
-    lv_obj_align(g_cal_cnt_lbl, LV_ALIGN_TOP_MID, 0, 42);
+    /* Top Segmented Capsule Switcher: [ Day | Wk | Mo ] */
+    lv_obj_t *cal_trough = lv_obj_create(parent);
+    lv_obj_set_size(cal_trough, 146, 26);
+    lv_obj_align(cal_trough, LV_ALIGN_TOP_MID, 0, 26);
+    lv_obj_add_style(cal_trough, &style_trough, 0);
+    lv_obj_clear_flag(cal_trough, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(cal_trough, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(cal_trough, 12);
+    lv_obj_add_event_cb(cal_trough, cal_trough_cb, LV_EVENT_CLICKED, NULL);
 
-    g_cal_when_lbl = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_cal_when_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(g_cal_when_lbl, lv_color_hex(0x64B5F6), 0);
-    lv_label_set_text(g_cal_when_lbl, "");
-    lv_obj_align(g_cal_when_lbl, LV_ALIGN_TOP_MID, 0, 66);
+    static const char *const seg_lbls[3] = { "Day", "Wk", "Mo" };
+    lv_obj_t **seg_ptrs[3] = { &g_cal_seg_day, &g_cal_seg_wk, &g_cal_seg_mo };
+    for (int i = 0; i < 3; i++) {
+        *seg_ptrs[i] = lv_btn_create(cal_trough);
+        lv_obj_set_size(*seg_ptrs[i], 46, 20);
+        lv_obj_set_pos(*seg_ptrs[i], 2 + i * 47, 2);
+        lv_obj_set_style_radius(*seg_ptrs[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(*seg_ptrs[i], 0, 0);
+        lv_obj_set_style_shadow_width(*seg_ptrs[i], 0, 0);
+        lv_obj_set_style_pad_all(*seg_ptrs[i], 0, 0);
+        lv_obj_clear_flag(*seg_ptrs[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *l = lv_label_create(*seg_ptrs[i]);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
+        lv_label_set_text(l, seg_lbls[i]);
+        lv_obj_center(l);
+    }
 
-    g_cal_title_lbl = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_cal_title_lbl, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(g_cal_title_lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_align(g_cal_title_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(g_cal_title_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(g_cal_title_lbl, 194, 42);
-    lv_label_set_text(g_cal_title_lbl, "");
-    lv_obj_align(g_cal_title_lbl, LV_ALIGN_TOP_MID, 0, 88);
+    /* Date / Range Header */
+    g_cal_hdr_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_cal_hdr_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(g_cal_hdr_lbl, 1, 0);
+    lv_obj_set_style_text_color(g_cal_hdr_lbl, lv_color_hex(0x64B5F6), 0);
+    lv_obj_align(g_cal_hdr_lbl, LV_ALIGN_TOP_MID, 0, 56);
 
-    g_cal_loc_lbl = lv_label_create(parent);
-    lv_obj_set_style_text_font(g_cal_loc_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(g_cal_loc_lbl, lv_color_hex(0x8A9BB8), 0);
-    lv_obj_set_style_text_align(g_cal_loc_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(g_cal_loc_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(g_cal_loc_lbl, 184, 18);
-    lv_label_set_text(g_cal_loc_lbl, "");
-    lv_obj_align(g_cal_loc_lbl, LV_ALIGN_TOP_MID, 0, 134);
+    /* VIEW 0: Outlook 365 Day View */
+    g_cal_day_view = lv_obj_create(parent);
+    lv_obj_set_size(g_cal_day_view, 200, 92);
+    lv_obj_align(g_cal_day_view, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_set_style_bg_opa(g_cal_day_view, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_day_view, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_day_view, 0, 0);
+    lv_obj_clear_flag(g_cal_day_view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    g_cal_day_canvas = lv_obj_create(g_cal_day_view);
+    lv_obj_set_size(g_cal_day_canvas, 200, 92);
+    lv_obj_set_pos(g_cal_day_canvas, 0, 0);
+    lv_obj_set_style_bg_opa(g_cal_day_canvas, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_day_canvas, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_day_canvas, 0, 0);
+    lv_obj_clear_flag(g_cal_day_canvas, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_cal_day_canvas, cal_day_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* VIEW 1: Outlook 365 Week View */
+    g_cal_week_view = lv_obj_create(parent);
+    lv_obj_set_size(g_cal_week_view, 196, 102);
+    lv_obj_align(g_cal_week_view, LV_ALIGN_TOP_MID, 0, 70);
+    lv_obj_set_style_bg_opa(g_cal_week_view, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_week_view, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_week_view, 0, 0);
+    lv_obj_clear_flag(g_cal_week_view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    g_cal_wk_canvas = lv_obj_create(g_cal_week_view);
+    lv_obj_set_size(g_cal_wk_canvas, 196, 84);
+    lv_obj_set_pos(g_cal_wk_canvas, 0, 0);
+    lv_obj_set_style_bg_opa(g_cal_wk_canvas, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_wk_canvas, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_wk_canvas, 0, 0);
+    lv_obj_clear_flag(g_cal_wk_canvas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_cal_wk_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_cal_wk_canvas, cal_week_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(g_cal_wk_canvas, cal_wk_click_cb, LV_EVENT_CLICKED, NULL);
+
+    g_cal_wk_sum_lbl = lv_label_create(g_cal_week_view);
+    lv_obj_set_style_text_font(g_cal_wk_sum_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_cal_wk_sum_lbl, lv_color_hex(0xBBDEFB), 0);
+    lv_obj_set_style_text_align(g_cal_wk_sum_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(g_cal_wk_sum_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(g_cal_wk_sum_lbl, 190, 16);
+    lv_obj_align(g_cal_wk_sum_lbl, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(g_cal_wk_sum_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_cal_wk_sum_lbl, cal_wk_sum_click_cb, LV_EVENT_CLICKED, NULL);
+
+    /* VIEW 2: Compact Month Grid */
+    g_cal_month_view = lv_obj_create(parent);
+    lv_obj_set_size(g_cal_month_view, 196, 94);
+    lv_obj_align(g_cal_month_view, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_set_style_bg_opa(g_cal_month_view, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_month_view, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_month_view, 0, 0);
+    lv_obj_clear_flag(g_cal_month_view, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    g_cal_mo_canvas = lv_obj_create(g_cal_month_view);
+    lv_obj_set_size(g_cal_mo_canvas, 196, 94);
+    lv_obj_set_pos(g_cal_mo_canvas, 0, 0);
+    lv_obj_set_style_bg_opa(g_cal_mo_canvas, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_cal_mo_canvas, 0, 0);
+    lv_obj_set_style_pad_all(g_cal_mo_canvas, 0, 0);
+    lv_obj_clear_flag(g_cal_mo_canvas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_cal_mo_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_cal_mo_canvas, cal_month_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(g_cal_mo_canvas, cal_mo_click_cb, LV_EVENT_CLICKED, NULL);
 
     /* Action Row: [<] [ Sync ] [>] */
     g_cal_btn_prev = lv_btn_create(parent);
-    lv_obj_set_size(g_cal_btn_prev, 34, 30);
-    lv_obj_set_pos(g_cal_btn_prev, 36, 158);
+    lv_obj_set_size(g_cal_btn_prev, 32, 26);
+    lv_obj_set_pos(g_cal_btn_prev, 44, 172);
     lv_obj_set_ext_click_area(g_cal_btn_prev, 8);
     apply_btn_polish(g_cal_btn_prev);
     lv_obj_set_style_border_color(g_cal_btn_prev, lv_color_hex(0x42A5F5), 0);
@@ -5093,8 +5697,8 @@ static void build_calendar_applet(lv_obj_t *parent) {
     lv_obj_center(lp);
 
     lv_obj_t *btn_sync = lv_btn_create(parent);
-    lv_obj_set_size(btn_sync, 76, 30);
-    lv_obj_set_pos(btn_sync, 82, 158);
+    lv_obj_set_size(btn_sync, 72, 26);
+    lv_obj_set_pos(btn_sync, 84, 172);
     lv_obj_set_ext_click_area(btn_sync, 6);
     apply_btn_polish(btn_sync);
     lv_obj_set_style_border_color(btn_sync, lv_color_hex(0x42A5F5), 0);
@@ -5109,8 +5713,8 @@ static void build_calendar_applet(lv_obj_t *parent) {
     lv_obj_center(lsy);
 
     g_cal_btn_next = lv_btn_create(parent);
-    lv_obj_set_size(g_cal_btn_next, 34, 30);
-    lv_obj_set_pos(g_cal_btn_next, 170, 158);
+    lv_obj_set_size(g_cal_btn_next, 32, 26);
+    lv_obj_set_pos(g_cal_btn_next, 164, 172);
     lv_obj_set_ext_click_area(g_cal_btn_next, 8);
     apply_btn_polish(g_cal_btn_next);
     lv_obj_set_style_border_color(g_cal_btn_next, lv_color_hex(0x42A5F5), 0);
@@ -5125,7 +5729,7 @@ static void build_calendar_applet(lv_obj_t *parent) {
     lv_obj_center(ln);
 
     add_applet_close_chevron(parent, 0x42A5F5);
-    ui_refresh_calendar();
+    cal_set_view(g_cal_view_mode);
 }
 
 /* ---------- LAZY APPLET LIFECYCLE ---------- */
@@ -5139,7 +5743,10 @@ static void clear_applet_handles(void) {
     for (uint8_t i = 0; i < 5U; i++) g_tmr_preset_btns[i] = NULL;
     g_tmr_pri_btn = g_tmr_pri_lbl = g_tmr_sec_btn = g_tmr_sec_lbl = NULL;
 
-    g_cal_cnt_lbl = g_cal_when_lbl = g_cal_title_lbl = g_cal_loc_lbl = NULL;
+    g_cal_seg_day = g_cal_seg_wk = g_cal_seg_mo = NULL;
+    g_cal_day_view = g_cal_week_view = g_cal_month_view = NULL;
+    g_cal_hdr_lbl = g_cal_day_canvas = g_cal_wk_canvas = NULL;
+    g_cal_wk_sum_lbl = g_cal_mo_canvas = NULL;
     g_cal_btn_prev = g_cal_btn_next = NULL;
 
     g_wx_loc_lbl = g_wx_icon_box = g_wx_temp_lbl = g_wx_unit_lbl = NULL;
@@ -5571,6 +6178,10 @@ static void on_wf_comp_clicked(wf_comp_id_t comp) {
         break;
     case WF_COMP_MEDIA:
         applet_open(APPLET_MEDIA);
+        break;
+    case WF_COMP_CALENDAR:
+        g_cal_date_inited = false; /* Always open on today when jumping from watchface date pill */
+        applet_open(APPLET_CALENDAR);
         break;
     case WF_COMP_STEPS:
         usonic_play_pattern(USONIC_PAT_CLICK);

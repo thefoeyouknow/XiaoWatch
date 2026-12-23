@@ -1280,12 +1280,17 @@ static void build_face_pilot(lv_obj_t *parent) {
     lv_obj_set_style_outline_pad(date_box, 1, 0);
     lv_obj_set_style_pad_all(date_box, 0, 0);
     lv_obj_set_style_radius(date_box, 4, 0);
-    lv_obj_clear_flag(date_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(date_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(date_box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(date_box, 10);
+    lv_obj_add_event_cb(date_box, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_CALENDAR);
 
     g_p_date_num = lv_label_create(date_box);
     lv_obj_set_style_text_font(g_p_date_num, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(g_p_date_num, wf_text_col(), 0);
     lv_obj_center(g_p_date_num);
+    lv_obj_clear_flag(g_p_date_num, LV_OBJ_FLAG_CLICKABLE);
 
     /* Recessed 12 o'clock Weather Sub-Dial Pill (tappable -> Weather applet) */
     g_p_wx_pill = lv_obj_create(parent);
@@ -1407,7 +1412,7 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_obj_add_event_cb(g_d_bg, cover_always_cb, LV_EVENT_COVER_CHECK, NULL);
     lv_obj_add_event_cb(g_d_bg, digital_bg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
-    /* Top Beveled Calendar Pill ("SUN  NOV 29") */
+    /* Top Beveled Calendar Pill ("SUN  NOV 29", tappable -> Calendar applet) */
     lv_obj_t *cal_pill = lv_obj_create(parent);
     lv_obj_set_size(cal_pill, 134, 24);
     lv_obj_align(cal_pill, LV_ALIGN_CENTER, 0, -72);
@@ -1419,13 +1424,18 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_obj_set_style_border_width(cal_pill, 1, 0);
     lv_obj_set_style_radius(cal_pill, 12, 0);
     lv_obj_set_style_pad_all(cal_pill, 0, 0);
-    lv_obj_clear_flag(cal_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(cal_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(cal_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(cal_pill, 8);
+    lv_obj_add_event_cb(cal_pill, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_CALENDAR);
 
     g_d_calendar = lv_label_create(cal_pill);
     lv_obj_set_style_text_font(g_d_calendar, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_d_calendar, 1, 0);
     lv_obj_set_style_text_color(g_d_calendar, wf_accent_col(), 0);
     lv_obj_center(g_d_calendar);
+    lv_obj_clear_flag(g_d_calendar, LV_OBJ_FLAG_CLICKABLE);
 
     /* Massive 53px Tabular DIN Hero Clock ("12:48" - zero horizontal jitter!) */
     g_d_time_hm = lv_label_create(parent);
@@ -1674,7 +1684,7 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_add_event_cb(g_o_bg, cover_always_cb, LV_EVENT_COVER_CHECK, NULL);
     lv_obj_add_event_cb(g_o_bg, orbital_bg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
-    /* Top Beveled Recessed Date Aperture ("SUN NOV 29") */
+    /* Top Beveled Recessed Date Aperture ("SUN NOV 29", tappable -> Calendar applet) */
     lv_obj_t *date_pill = lv_obj_create(parent);
     lv_obj_set_size(date_pill, 94, 18);
     lv_obj_align(date_pill, LV_ALIGN_CENTER, 0, -59);
@@ -1684,13 +1694,18 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_set_style_border_width(date_pill, 1, 0);
     lv_obj_set_style_radius(date_pill, 9, 0);
     lv_obj_set_style_pad_all(date_pill, 0, 0);
-    lv_obj_clear_flag(date_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(date_pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(date_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(date_pill, 8);
+    lv_obj_add_event_cb(date_pill, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_CALENDAR);
 
     g_o_date_lbl = lv_label_create(date_pill);
     lv_obj_set_style_text_font(g_o_date_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_o_date_lbl, 1, 0);
     lv_obj_set_style_text_color(g_o_date_lbl, g_applied_night_red ? wf_accent_col() : lv_color_hex(0xFFD54F), 0);
     lv_obj_center(g_o_date_lbl);
+    lv_obj_clear_flag(g_o_date_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     /* Compact Matched Weather Pill beneath Date (tappable -> Weather applet) */
     g_o_wx_pill = lv_obj_create(parent);

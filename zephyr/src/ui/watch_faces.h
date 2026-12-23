@@ -18,10 +18,11 @@ typedef enum {
 } watch_face_id_t;
 
 typedef enum {
-    WF_COMP_WEATHER = 0,
-    WF_COMP_STEPS   = 1,
-    WF_COMP_BATTERY = 2,
-    WF_COMP_MEDIA   = 3,
+    WF_COMP_WEATHER  = 0,
+    WF_COMP_STEPS    = 1,
+    WF_COMP_BATTERY  = 2,
+    WF_COMP_MEDIA    = 3,
+    WF_COMP_CALENDAR = 4,
 } wf_comp_id_t;
 
 typedef void (*wf_changed_cb_t)(uint8_t new_face);

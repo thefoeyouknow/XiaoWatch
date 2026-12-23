@@ -181,8 +181,8 @@ void ws_set_call(bool active, bool incoming, const char *name, const char *numbe
 void ws_get_call(ws_call_t *out);
 uint32_t ws_call_get_gen(void);
 
-/* Gadgetbridge Calendar Events (up to 8 upcoming events) */
-#define MAX_CAL_EVENTS 8
+/* Gadgetbridge Calendar Events (up to 16 upcoming events) */
+#define MAX_CAL_EVENTS 16
 typedef struct {
     int64_t  id;
     int64_t  local_ts;      /* Start time in local epoch seconds */
