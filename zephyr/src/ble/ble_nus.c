@@ -36,17 +36,17 @@ static bool bt_ready = false;
 static bool ble_user_enabled = true;
 static bool conn_is_slow = false;
 
-/* Fast advertising (100-150ms) when awake; Slow advertising (500-625ms) when sleeping */
+/* Fast advertising (100-150ms) when awake; Slow advertising (1000-1285ms) when sleeping */
 #define ADV_PARAM_FAST BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE, \
                                        BT_GAP_ADV_FAST_INT_MIN_2, \
                                        BT_GAP_ADV_FAST_INT_MAX_2, NULL)
 
 #define ADV_PARAM_SLOW BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE, \
-                                       0x0320, /* 500 ms */ \
-                                       0x03E8, /* 625 ms */ NULL)
+                                       0x0640, /* 1000 ms */ \
+                                       0x0800, /* 1280 ms */ NULL)
 
-#define CONN_PARAM_AWAKE BT_LE_CONN_PARAM(40, 80, 1, 1500)
-#define CONN_PARAM_SLEEP BT_LE_CONN_PARAM(120, 160, 2, 2000)
+#define CONN_PARAM_AWAKE BT_LE_CONN_PARAM(40, 80, 2, 1500)
+#define CONN_PARAM_SLEEP BT_LE_CONN_PARAM(120, 160, 3, 2000)
 
 static void hello_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(hello_work, hello_work_fn);
@@ -140,10 +140,19 @@ static void recycled(void) {
     }
 }
 
+static void le_param_updated(struct bt_conn *conn, uint16_t interval,
+                             uint16_t latency, uint16_t timeout) {
+    ARG_UNUSED(conn);
+    uint32_t int_ms = ((uint32_t)interval * 5U) / 4U;
+    uint32_t to_ms = (uint32_t)timeout * 10U;
+    LOG_INF("[BLE] Negotiated params: int=%ums lat=%u to=%ums", int_ms, latency, to_ms);
+}
+
 BT_CONN_CB_DEFINE(conn_callbacks) = {
     .connected = connected,
     .disconnected = disconnected,
     .recycled = recycled,
+    .le_param_updated = le_param_updated,
 };
 
 /* Authentication & Pairing Callbacks for Android / Gadgetbridge */
@@ -204,13 +213,13 @@ static void conn_param_work_fn(struct k_work *work) {
         int err = bt_conn_le_param_update(conn, CONN_PARAM_SLEEP);
         if (err == 0 || err == -EALREADY) {
             conn_is_slow = true;
-            LOG_INF("[BLE] Sleep conn params (150-200ms, lat=2, to=20s)");
+            LOG_INF("[BLE] Sleep conn params (150-200ms, lat=3, to=20s)");
         }
     } else if (!target_slow && conn_is_slow) {
         int err = bt_conn_le_param_update(conn, CONN_PARAM_AWAKE);
         if (err == 0 || err == -EALREADY) {
             conn_is_slow = false;
-            LOG_INF("[BLE] Awake conn params (50-100ms, lat=1, to=15s)");
+            LOG_INF("[BLE] Awake conn params (50-100ms, lat=2, to=15s)");
         }
     }
 
@@ -253,7 +262,7 @@ static void adv_work_fn(struct k_work *work) {
         irq_unlock(key);
         LOG_INF("[BLE] Advertising %s (%s ms)",
                 target_low ? "low-power" : "fast",
-                target_low ? "500-625" : "100-150");
+                target_low ? "1000-1280" : "100-150");
     } else if (err == -ENOMEM) {
         /* Conn slot may still be freeing briefly after disconnect: retry once settled */
         k_work_reschedule(&adv_work, K_MSEC(200));

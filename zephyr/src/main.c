@@ -234,8 +234,10 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     bool pre_dim_active = false;
     bool touch_wake_quarantined = false;
     uint8_t touch_loop_streak = 0;
+    uint8_t touch_quarantine_lvl = 0;
     uint32_t last_sleep_sec = 0;
     int64_t touch_quarantine_until_ms = 0;
+    int64_t touch_last_release_ms = 0;
     int64_t glance_start_ms = 0;
     int last_sec = -1;
     int last_day = -1;
@@ -413,10 +415,21 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     } else if (last_sleep_sec > 5U) {
                         touch_loop_streak = 0;
                     }
-                    if (touch_loop_streak >= 3U && !touch_wake_quarantined) {
+                    if (touch_loop_streak >= 2U && !touch_wake_quarantined) {
+                        int64_t now_q = k_uptime_get();
+                        if (touch_last_release_ms > 0 && (now_q - touch_last_release_ms) < 600000LL) {
+                            if (touch_quarantine_lvl < 2U) {
+                                touch_quarantine_lvl++;
+                            }
+                        } else {
+                            touch_quarantine_lvl = 0U;
+                        }
+                        static const uint32_t q_hold_s[3] = { 30U, 120U, 300U };
+                        uint32_t hold_s = q_hold_s[touch_quarantine_lvl];
                         touch_wake_quarantined = true;
-                        touch_quarantine_until_ms = k_uptime_get() + 30000LL;
-                        flight_log_printf("TOUCH_GUARD quarantine streak=%u pts=%d",
+                        touch_quarantine_until_ms = now_q + ((int64_t)hold_s * 1000LL);
+                        flight_log_printf("TOUCH_GUARD quarantine lvl=%u hold=%us streak=%u pts=%d",
+                                          touch_quarantine_lvl, hold_s,
                                           touch_loop_streak, had_touch_pts ? 1 : 0);
                     }
                 } else {
@@ -478,9 +491,20 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 /* Flush any pending touch interrupt and clear wake state BEFORE arming wake IRQs */
                 bool touch_pin_clean = ui_touch_flush();
                 if (!touch_pin_clean && !touch_wake_quarantined) {
+                    int64_t now_q = k_uptime_get();
+                    if (touch_last_release_ms > 0 && (now_q - touch_last_release_ms) < 600000LL) {
+                        if (touch_quarantine_lvl < 2U) {
+                            touch_quarantine_lvl++;
+                        }
+                    } else {
+                        touch_quarantine_lvl = 0U;
+                    }
+                    static const uint32_t q_hold_s[3] = { 30U, 120U, 300U };
+                    uint32_t hold_s = q_hold_s[touch_quarantine_lvl];
                     touch_wake_quarantined = true;
-                    touch_quarantine_until_ms = k_uptime_get() + 30000LL;
-                    flight_log_printf("TOUCH_GUARD stuck_low_enter streak=%u", touch_loop_streak);
+                    touch_quarantine_until_ms = now_q + ((int64_t)hold_s * 1000LL);
+                    flight_log_printf("TOUCH_GUARD stuck_low_enter lvl=%u hold=%us streak=%u",
+                                      touch_quarantine_lvl, hold_s, touch_loop_streak);
                 }
                 ws_clear_wake_state();
 
@@ -513,14 +537,16 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     if (touch_wake_quarantined) {
                         if (!tch) {
                             touch_clean_ticks++;
-                            if (touch_clean_ticks >= 2U && k_uptime_get() >= touch_quarantine_until_ms &&
+                            if (touch_clean_ticks >= 3U && k_uptime_get() >= touch_quarantine_until_ms &&
                                 ui_touch_flush()) {
                                 touch_wake_quarantined = false;
                                 touch_loop_streak = 0;
                                 touch_clean_ticks = 0;
+                                touch_last_release_ms = k_uptime_get();
                                 ws_clear_wake_state();
                                 ui_touch_enable_wake_irq(true);
-                                flight_log_printf("TOUCH_GUARD released ticks=%u", sleep_ticks);
+                                flight_log_printf("TOUCH_GUARD released ticks=%u lvl=%u",
+                                                  sleep_ticks, touch_quarantine_lvl);
                             }
                         } else {
                             touch_clean_ticks = 0;
@@ -771,7 +797,8 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
         uint16_t init_mv = 0;
         uint8_t init_soc = 0;
         if (battery_read(&init_mv, &init_soc) == 0) {
-            ws_set_battery(init_mv, init_soc, battery_is_charging());
+            bool init_chg = battery_is_charging() || slot_mode_usb_vbus_active();
+            ws_set_battery(init_mv, init_soc, init_chg);
         }
     }
     rtc_sync_init();
@@ -810,9 +837,9 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                 uint8_t soc = 0;
                 if (battery_read(&v_mv, &soc) == 0) {
                     bool chg = battery_is_charging();
-                    ws_set_battery(v_mv, soc, chg);
-                    if (power_track_on_sample(&timeinfo, v_mv, chg,
-                                              slot_mode_usb_vbus_active(), true)) {
+                    bool vbus = slot_mode_usb_vbus_active();
+                    ws_set_battery(v_mv, soc, chg || vbus);
+                    if (power_track_on_sample(&timeinfo, v_mv, chg, vbus, true)) {
                         slot_mode_schedule_power_save();
                     }
                 }
@@ -844,11 +871,11 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             uint8_t soc = 0;
             if (battery_read(&v_mv, &soc) == 0) {
                 bool charging = battery_is_charging();
-                ws_set_battery(v_mv, soc, charging);
+                bool vbus = slot_mode_usb_vbus_active();
+                ws_set_battery(v_mv, soc, charging || vbus);
                 struct tm now_tm = {0};
                 (void)rtc_sync_get_time(&now_tm);
-                if (power_track_on_sample(&now_tm, v_mv, charging,
-                                          slot_mode_usb_vbus_active(), false)) {
+                if (power_track_on_sample(&now_tm, v_mv, charging, vbus, false)) {
                     slot_mode_schedule_power_save();
                 }
             }
