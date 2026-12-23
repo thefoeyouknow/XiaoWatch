@@ -12,6 +12,7 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
   - **Week:** Direct-drawn 7-column schedule grid (`06:00–22:00`), `all-day` top band, proportional timed event blocks, red `now` bar on today's column, and clickable bottom summary strip.
   - **Month:** Direct-drawn `7×6` grid with today circle, selected-day outline, and event indicator dots; tapping any day opens it in **Day** view.
 - **Expanded calendar buffer** (`watch_state.h`): bumped `MAX_CAL_EVENTS` from `8` to **`16`** (+704 B RAM) for better Week/Month coverage.
+- **Vertical swipe view cycling** (`ui.c`): swiping up/down inside Calendar cycles **`Day ↔ Wk ↔ Mo`**, bypassing the upper touch dead crescent.
 
 ---
 

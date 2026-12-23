@@ -547,6 +547,7 @@ static void ui_refresh_face_buttons(uint8_t active_face);
 static void ui_refresh_slot_status(void);
 static void ui_refresh_power(void);
 static void set_left_subview(bool show_power);
+static void cal_set_view(uint8_t mode);
 static void ui_refresh_launcher_subs(void);
 static void launcher_set_scroll(int32_t y);
 static void launcher_snap_to_nearest(int16_t flick_dy);
@@ -1006,6 +1007,9 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
                 /* Inside an open applet: right swipe closes back to App Launcher */
                 if (dx >= 8 && abs(dx) >= abs(dy)) {
                     drag_axis = 4;
+                } else if (g_active_applet == APPLET_CALENDAR && abs(dy) >= 12 && abs(dy) > abs(dx)) {
+                    /* Vertical swipe in Calendar cycles Day <-> Week <-> Month */
+                    drag_axis = 6;
                 }
             } else if (abs(dx) >= abs(dy)) {
                 if (g_current_tile == tile_top || g_current_tile == tile_bottom) {
@@ -1163,7 +1167,13 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
                     act_step_view((drag_last_dx < 0) ? 1 : -1);
                 }
             } else if (drag_axis == 6 && abs(drag_last_dy) >= 24) {
-                if (g_current_tile == tile_left) {
+                if (g_active_applet == APPLET_CALENDAR) {
+                    usonic_play_pattern(USONIC_PAT_CLICK);
+                    uint8_t next = (drag_last_dy < 0)
+                                       ? (uint8_t)((g_cal_view_mode + 1U) % 3U)
+                                       : (uint8_t)((g_cal_view_mode + 2U) % 3U);
+                    cal_set_view(next);
+                } else if (g_current_tile == tile_left) {
                     usonic_play_pattern(USONIC_PAT_CLICK);
                     set_left_subview(!g_set_show_power);
                 }
