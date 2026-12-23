@@ -3863,8 +3863,7 @@ static void nred_trough_cb(lv_event_t *e) {
     int idx = trough_hit_idx(obj, 3);
     usonic_play_pattern(USONIC_PAT_CLICK);
     ws_set_night_red_mode((uint8_t)idx);
-    wf_refresh_style();
-    ui_refresh_face_buttons(wf_get_face());
+    ui_refresh_style();
 }
 
 static void dual_tz_step_cb(lv_event_t *e) {
@@ -3927,6 +3926,12 @@ static void ui_refresh_face_buttons(uint8_t active_face) {
 
 void ui_refresh_style(void) {
     wf_refresh_style();
+    if (g_notif_badge_dot) {
+        watch_state_t s;
+        ws_get(&s);
+        lv_obj_set_style_bg_color(g_notif_badge_dot,
+            ws_is_night_red_active(&s) ? lv_color_hex(0xFF2828) : lv_color_hex(0x00E5FF), 0);
+    }
     if (g_active_applet == APPLET_FACES) {
         ui_refresh_face_buttons(wf_get_face());
     } else {
@@ -5639,6 +5644,7 @@ void ui_init(void) {
     ui_refresh_notifications();
     ui_refresh_activity();
     ui_refresh_settings();
+    ui_refresh_style();
 
     /* Register direct hardware LVGL pointer indev driver */
     static lv_indev_drv_t indev_drv;

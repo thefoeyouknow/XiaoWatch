@@ -718,6 +718,11 @@ static void draw_second_hand(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
 /* ============================================================================== */
 
 static lv_color_t battery_color_for(int pct, bool charging) {
+    if (g_applied_night_red) {
+        if (charging) return lv_color_hex(0xFF4040);
+        if (pct < 20) return lv_color_hex(0xFF1744);
+        return lv_color_hex(0xCC2222);
+    }
     if (charging) return lv_color_hex(0x00FFFF);
     if (pct > 80) return lv_color_hex(0x00FF88);
     if (pct < 20) return lv_color_hex(0xFF1744);
@@ -735,11 +740,16 @@ static void bat_icon_draw_cb(lv_event_t *e) {
     int16_t x0 = (int16_t)(cx - 17);
     int16_t y0 = (int16_t)(cy - 9);
 
-    lv_color_t outline_col = g_charging ? lv_color_hex(0x00FFFF) : lv_color_white();
-    lv_color_t bar_col = g_charging ? lv_color_hex(0x00FF00)
-                       : (g_batt_pct > 80 ? lv_color_hex(0x00FF00)
-                       : (g_batt_pct < 20 ? lv_color_hex(0xFF1744) : lv_color_white()));
-    lv_color_t dim_col = lv_color_hex(0x444444);
+    lv_color_t outline_col = g_applied_night_red
+                                 ? (g_charging ? lv_color_hex(0xFF4040) : lv_color_hex(0xCC2222))
+                                 : (g_charging ? lv_color_hex(0x00FFFF) : lv_color_white());
+    lv_color_t bar_col = g_applied_night_red
+                             ? (g_charging ? lv_color_hex(0xFF4040)
+                                           : (g_batt_pct < 20 ? lv_color_hex(0xFF1744) : lv_color_hex(0xCC2222)))
+                             : (g_charging ? lv_color_hex(0x00FF00)
+                                           : (g_batt_pct > 80 ? lv_color_hex(0x00FF00)
+                                           : (g_batt_pct < 20 ? lv_color_hex(0xFF1744) : lv_color_white())));
+    lv_color_t dim_col = g_applied_night_red ? lv_color_hex(0x330808) : lv_color_hex(0x444444);
 
     /* Outer 34x18 frame with subtle 1px rounded corners + interior fill + 4x8 terminal nub */
     fast_fill_rect(draw_ctx, (int16_t)(x0 + 1), y0, (int16_t)(x0 + 32), (int16_t)(y0 + 17), outline_col);
@@ -887,7 +897,7 @@ static int16_t wf_temp_k_to_disp(int16_t k, bool metric) {
 static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
                                uint16_t code, bool valid) {
     if (!valid) {
-        lv_color_t muted = lv_color_hex(0x4E5C78);
+        lv_color_t muted = g_applied_night_red ? lv_color_hex(0x661414) : lv_color_hex(0x4E5C78);
         fast_fill_rect(draw_ctx, (int16_t)(cx - 6), (int16_t)(cy - 1),
                        (int16_t)(cx + 6), (int16_t)(cy + 3), muted);
         draw_circle_dot(draw_ctx, (int16_t)(cx - 3), (int16_t)(cy - 1), 3,
@@ -905,7 +915,7 @@ static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
     bool is_partly = (code == 801U || code == 802U);
 
     if (is_clear) {
-        lv_color_t sun = lv_color_hex(0xFFD54F);
+        lv_color_t sun = g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xFFD54F);
         draw_circle_dot(draw_ctx, cx, cy, 4, sun, LV_OPA_COVER, 0, sun);
         /* 8 crisp radial sun rays */
         fast_draw_line(draw_ctx, cx, (int16_t)(cy - 6), cx, (int16_t)(cy - 7), 1, sun, LV_OPA_COVER);
@@ -920,15 +930,17 @@ static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
     }
 
     if (is_partly) {
-        lv_color_t sun = lv_color_hex(0xFFD54F);
+        lv_color_t sun = g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xFFD54F);
         draw_circle_dot(draw_ctx, (int16_t)(cx - 3), (int16_t)(cy - 3), 4,
                         sun, LV_OPA_COVER, 0, sun);
     }
 
     /* Cloud body (shifted slightly up when rain/storm/snow/fog sits beneath) */
     int16_t cy0 = (is_storm || is_rain || is_snow || is_fog) ? (int16_t)(cy - 2) : (int16_t)(cy + 1);
-    lv_color_t cld = (is_storm || is_rain) ? lv_color_hex(0x8FA7C7)
-                   : (is_fog ? lv_color_hex(0x90A4AE) : lv_color_hex(0xD4E0F2));
+    lv_color_t cld = g_applied_night_red
+                         ? ((is_storm || is_rain) ? lv_color_hex(0x991C1C) : lv_color_hex(0xCC2828))
+                         : ((is_storm || is_rain) ? lv_color_hex(0x8FA7C7)
+                                                  : (is_fog ? lv_color_hex(0x90A4AE) : lv_color_hex(0xD4E0F2)));
 
     fast_fill_rect(draw_ctx, (int16_t)(cx - 6), (int16_t)(cy0 - 1),
                    (int16_t)(cx + 6), (int16_t)(cy0 + 2), cld);
@@ -938,14 +950,14 @@ static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
     draw_circle_dot(draw_ctx, (int16_t)(cx + 2), (int16_t)(cy0 - 3), 4, cld, LV_OPA_COVER, 0, cld);
 
     if (is_rain) {
-        lv_color_t drop = lv_color_hex(0x00E5FF);
+        lv_color_t drop = g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0x00E5FF);
         for (int16_t d = -4; d <= 4; d += 4) {
             fast_draw_line(draw_ctx, (int16_t)(cx + d), (int16_t)(cy0 + 4),
                            (int16_t)(cx + d - 1), (int16_t)(cy0 + 7), 1, drop, LV_OPA_COVER);
         }
     } else if (is_storm) {
-        lv_color_t drop = lv_color_hex(0x00E5FF);
-        lv_color_t bolt = lv_color_hex(0xFFD54F);
+        lv_color_t drop = g_applied_night_red ? lv_color_hex(0xCC2222) : lv_color_hex(0x00E5FF);
+        lv_color_t bolt = g_applied_night_red ? lv_color_hex(0xFF4040) : lv_color_hex(0xFFD54F);
         fast_draw_line(draw_ctx, (int16_t)(cx - 5), (int16_t)(cy0 + 4),
                        (int16_t)(cx - 6), (int16_t)(cy0 + 7), 1, drop, LV_OPA_COVER);
         fast_draw_line(draw_ctx, (int16_t)(cx + 5), (int16_t)(cy0 + 4),
@@ -957,12 +969,12 @@ static void draw_mini_meteocon(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t cy,
         fast_draw_line(draw_ctx, (int16_t)(cx + 1), (int16_t)(cy0 + 5),
                        (int16_t)(cx - 1), (int16_t)(cy0 + 8), 1, bolt, LV_OPA_COVER);
     } else if (is_snow) {
-        lv_color_t ice = lv_color_hex(0xB3E5FC);
+        lv_color_t ice = g_applied_night_red ? lv_color_hex(0xFF4040) : lv_color_hex(0xB3E5FC);
         fast_fill_rect(draw_ctx, (int16_t)(cx - 5), (int16_t)(cy0 + 4), (int16_t)(cx - 4), (int16_t)(cy0 + 5), ice);
         fast_fill_rect(draw_ctx, (int16_t)(cx - 1), (int16_t)(cy0 + 6), (int16_t)(cx + 0), (int16_t)(cy0 + 7), ice);
         fast_fill_rect(draw_ctx, (int16_t)(cx + 4), (int16_t)(cy0 + 4), (int16_t)(cx + 5), (int16_t)(cy0 + 5), ice);
     } else if (is_fog) {
-        lv_color_t mist = lv_color_hex(0x78909C);
+        lv_color_t mist = g_applied_night_red ? lv_color_hex(0x881A1A) : lv_color_hex(0x78909C);
         fast_hline(draw_ctx, (int16_t)(cx - 6), (int16_t)(cx + 5), (int16_t)(cy0 + 5), mist, LV_OPA_COVER);
         fast_hline(draw_ctx, (int16_t)(cx - 4), (int16_t)(cx + 6), (int16_t)(cy0 + 7), mist, LV_OPA_COVER);
     }
@@ -989,7 +1001,9 @@ static void draw_wx_icon_and_temp(lv_draw_ctx_t *draw_ctx, int16_t cx, int16_t c
 
     draw_mini_meteocon(draw_ctx, (int16_t)(x0 + icon_w / 2), cy, g_wx.code, g_wx.valid);
 
-    lv_color_t tcol = g_wx.valid ? lv_color_hex(0xE8EEF5) : lv_color_hex(0x5A6A85);
+    lv_color_t tcol = g_wx.valid
+                          ? (g_applied_night_red ? wf_text_col() : lv_color_hex(0xE8EEF5))
+                          : (g_applied_night_red ? wf_muted_col() : lv_color_hex(0x5A6A85));
     lv_draw_label_dsc_t ldsc;
     lv_draw_label_dsc_init(&ldsc);
     ldsc.font = font;
@@ -1037,7 +1051,7 @@ static void pilot_wx_draw_cb(lv_event_t *e) {
         const char *nd = "-- / --";
         lv_point_t sz;
         lv_txt_get_size(&sz, nd, hfont, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        ldsc.color = lv_color_hex(0x5A6A85);
+        ldsc.color = g_applied_night_red ? wf_muted_col() : lv_color_hex(0x5A6A85);
         lv_area_t a = {
             .x1 = (lv_coord_t)(cx - sz.x / 2),
             .y1 = (lv_coord_t)(row2_y - sz.y / 2),
@@ -1062,16 +1076,16 @@ static void pilot_wx_draw_cb(lv_event_t *e) {
     int16_t x0 = (int16_t)(cx - total_w / 2);
     int16_t y0 = (int16_t)(row2_y - sz_hi.y / 2);
 
-    ldsc.color = lv_color_hex(0xFFB74D); /* Warm Amber High */
+    ldsc.color = g_applied_night_red ? lv_color_hex(0xFF4040) : lv_color_hex(0xFFB74D); /* Warm Amber High */
     lv_area_t a_hi = { x0, y0, (lv_coord_t)(x0 + sz_hi.x + 2), (lv_coord_t)(y0 + sz_hi.y) };
     lv_draw_label(draw_ctx, &ldsc, &a_hi, hi_s, NULL);
 
-    ldsc.color = lv_color_hex(0x546E7A); /* Muted Slash */
+    ldsc.color = g_applied_night_red ? lv_color_hex(0x771616) : lv_color_hex(0x546E7A); /* Muted Slash */
     int16_t x1 = (int16_t)(x0 + sz_hi.x);
     lv_area_t a_sep = { x1, y0, (lv_coord_t)(x1 + sz_sep.x + 2), (lv_coord_t)(y0 + sz_sep.y) };
     lv_draw_label(draw_ctx, &ldsc, &a_sep, sep, NULL);
 
-    ldsc.color = lv_color_hex(0x64B5F6); /* Cool Sky Low */
+    ldsc.color = g_applied_night_red ? lv_color_hex(0xBB2222) : lv_color_hex(0x64B5F6); /* Cool Sky Low */
     int16_t x2 = (int16_t)(x1 + sz_sep.x);
     lv_area_t a_lo = { x2, y0, (lv_coord_t)(x2 + sz_lo.x + 2), (lv_coord_t)(y0 + sz_lo.y) };
     lv_draw_label(draw_ctx, &ldsc, &a_lo, lo_s, NULL);
@@ -1256,12 +1270,12 @@ static void build_face_pilot(lv_obj_t *parent) {
     lv_obj_t *date_box = lv_obj_create(parent);
     lv_obj_set_size(date_box, 28, 22);
     lv_obj_align(date_box, LV_ALIGN_CENTER, 54, 0);
-    lv_obj_set_style_bg_color(date_box, lv_color_hex(0x070B14), 0);
-    lv_obj_set_style_bg_grad_color(date_box, lv_color_hex(0x131D30), 0);
+    lv_obj_set_style_bg_color(date_box, g_applied_night_red ? lv_color_hex(0x100202) : lv_color_hex(0x070B14), 0);
+    lv_obj_set_style_bg_grad_color(date_box, g_applied_night_red ? lv_color_hex(0x1E0404) : lv_color_hex(0x131D30), 0);
     lv_obj_set_style_bg_grad_dir(date_box, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_border_color(date_box, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_border_color(date_box, g_applied_night_red ? wf_accent_col() : lv_color_hex(0x00E676), 0);
     lv_obj_set_style_border_width(date_box, 1, 0);
-    lv_obj_set_style_outline_color(date_box, lv_color_hex(0x2B3E5E), 0);
+    lv_obj_set_style_outline_color(date_box, wf_border_col(0x2B3E5E), 0);
     lv_obj_set_style_outline_width(date_box, 1, 0);
     lv_obj_set_style_outline_pad(date_box, 1, 0);
     lv_obj_set_style_pad_all(date_box, 0, 0);
@@ -1270,7 +1284,7 @@ static void build_face_pilot(lv_obj_t *parent) {
 
     g_p_date_num = lv_label_create(date_box);
     lv_obj_set_style_text_font(g_p_date_num, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(g_p_date_num, lv_color_white(), 0);
+    lv_obj_set_style_text_color(g_p_date_num, wf_text_col(), 0);
     lv_obj_center(g_p_date_num);
 
     /* Recessed 12 o'clock Weather Sub-Dial Pill (tappable -> Weather applet) */
@@ -1536,21 +1550,23 @@ static void orbital_bg_draw_cb(lv_event_t *e) {
 
     /* 1 & 2. Left Steps Arc + Right Battery Arc (skip on top/bottom strips outside y: cy-86..cy+86) */
     if (!clip || (clip->y2 >= center.y - 86 && clip->y1 <= center.y + 86)) {
+        lv_color_t trk = g_applied_night_red ? lv_color_hex(0x2A0808) : lv_color_hex(0x122238);
+        lv_color_t cut = g_applied_night_red ? lv_color_hex(0x040000) : lv_color_hex(0x040710);
         adsc.width = 6;
         adsc.rounded = 1;
-        adsc.color = lv_color_hex(0x122238);
+        adsc.color = trk;
         lv_draw_arc(draw_ctx, &adsc, &center, 107, 130, 230);
 
         uint32_t step_pct = (g_goal > 0) ? ((g_steps * 100U) / g_goal) : 0U;
         if (step_pct > 100U) step_pct = 100U;
         if (step_pct > 0U) {
             uint16_t step_end = (uint16_t)(130U + (step_pct * 100U) / 100U);
-            adsc.color = lv_color_hex(0x00E676);
+            adsc.color = g_applied_night_red ? wf_accent_col() : lv_color_hex(0x00E676);
             lv_draw_arc(draw_ctx, &adsc, &center, 107, 130, step_end);
         }
-        draw_arc_scale_ticks(draw_ctx, center.x, center.y, 102, 110, 130, 100, 4, lv_color_hex(0x040710));
+        draw_arc_scale_ticks(draw_ctx, center.x, center.y, 102, 110, 130, 100, 4, cut);
 
-        adsc.color = lv_color_hex(0x122238);
+        adsc.color = trk;
         lv_draw_arc(draw_ctx, &adsc, &center, 107, 310, 50);
 
         int bp = (g_batt_pct < 0) ? 0 : (g_batt_pct > 100 ? 100 : g_batt_pct);
@@ -1559,7 +1575,7 @@ static void orbital_bg_draw_cb(lv_event_t *e) {
             adsc.color = battery_color_for(bp, g_charging);
             lv_draw_arc(draw_ctx, &adsc, &center, 107, start_ang, 50);
         }
-        draw_arc_scale_ticks(draw_ctx, center.x, center.y, 102, 110, 310, 100, 4, lv_color_hex(0x040710));
+        draw_arc_scale_ticks(draw_ctx, center.x, center.y, 102, 110, 310, 100, 4, cut);
     }
 
     /* 4. Inner Precision Chapter Ring Ticks (direct RGB565 integer Bresenham) */
@@ -1662,9 +1678,9 @@ static void build_face_orbital(lv_obj_t *parent) {
     lv_obj_t *date_pill = lv_obj_create(parent);
     lv_obj_set_size(date_pill, 94, 18);
     lv_obj_align(date_pill, LV_ALIGN_CENTER, 0, -59);
-    lv_obj_set_style_bg_color(date_pill, lv_color_hex(0x070C18), 0);
+    lv_obj_set_style_bg_color(date_pill, g_applied_night_red ? lv_color_hex(0x120202) : lv_color_hex(0x070C18), 0);
     lv_obj_set_style_bg_opa(date_pill, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(date_pill, lv_color_hex(0x233859), 0);
+    lv_obj_set_style_border_color(date_pill, wf_border_col(0x233859), 0);
     lv_obj_set_style_border_width(date_pill, 1, 0);
     lv_obj_set_style_radius(date_pill, 9, 0);
     lv_obj_set_style_pad_all(date_pill, 0, 0);
@@ -1673,7 +1689,7 @@ static void build_face_orbital(lv_obj_t *parent) {
     g_o_date_lbl = lv_label_create(date_pill);
     lv_obj_set_style_text_font(g_o_date_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(g_o_date_lbl, 1, 0);
-    lv_obj_set_style_text_color(g_o_date_lbl, lv_color_hex(0xFFD54F), 0);
+    lv_obj_set_style_text_color(g_o_date_lbl, g_applied_night_red ? wf_accent_col() : lv_color_hex(0xFFD54F), 0);
     lv_obj_center(g_o_date_lbl);
 
     /* Compact Matched Weather Pill beneath Date (tappable -> Weather applet) */
@@ -1759,9 +1775,9 @@ static void show_face_toast(uint8_t face_id) {
     g_face_toast = lv_obj_create(g_root);
     lv_obj_set_size(g_face_toast, 96, 24);
     lv_obj_align(g_face_toast, LV_ALIGN_BOTTOM_MID, 0, -14);
-    lv_obj_set_style_bg_color(g_face_toast, lv_color_hex(0x0B1528), 0);
+    lv_obj_set_style_bg_color(g_face_toast, g_applied_night_red ? lv_color_hex(0x180303) : lv_color_hex(0x0B1528), 0);
     lv_obj_set_style_bg_opa(g_face_toast, LV_OPA_90, 0);
-    lv_obj_set_style_border_color(g_face_toast, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_color(g_face_toast, wf_accent_col(), 0);
     lv_obj_set_style_border_width(g_face_toast, 1, 0);
     lv_obj_set_style_radius(g_face_toast, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_all(g_face_toast, 0, 0);
@@ -2112,37 +2128,46 @@ void wf_update_ble(bool connected) {
     if (g_active_face == WF_PILOT) {
         if (g_p_ble) {
             if (!en) {
-                lv_obj_set_style_text_color(g_p_ble, lv_color_hex(0x8E4A52), 0);
+                lv_obj_set_style_text_color(g_p_ble, g_applied_night_red ? lv_color_hex(0x661414) : lv_color_hex(0x8E4A52), 0);
                 lv_label_set_text(g_p_ble, LV_SYMBOL_BLUETOOTH " OFF");
             } else {
-                lv_obj_set_style_text_color(g_p_ble,
-                                            connected ? lv_color_hex(0x00E676) : lv_color_hex(0x5A6A85), 0);
+                lv_color_t c = g_applied_night_red
+                                   ? (connected ? lv_color_hex(0xFF3333) : lv_color_hex(0x771818))
+                                   : (connected ? lv_color_hex(0x00E676) : lv_color_hex(0x5A6A85));
+                lv_obj_set_style_text_color(g_p_ble, c, 0);
                 lv_label_set_text(g_p_ble, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH);
             }
         }
     } else if (g_active_face == WF_DIGITAL) {
         if (g_d_ble_lbl && g_d_ble_pill) {
             if (!en) {
-                lv_obj_set_style_text_color(g_d_ble_lbl, lv_color_hex(0xFF8A80), 0);
-                lv_obj_set_style_border_color(g_d_ble_pill, lv_color_hex(0x5E2A32), 0);
+                lv_obj_set_style_text_color(g_d_ble_lbl, g_applied_night_red ? lv_color_hex(0x881A1A) : lv_color_hex(0xFF8A80), 0);
+                lv_obj_set_style_border_color(g_d_ble_pill, g_applied_night_red ? lv_color_hex(0x4D1010) : lv_color_hex(0x5E2A32), 0);
                 lv_label_set_text(g_d_ble_lbl, LV_SYMBOL_BLUETOOTH " OFF");
             } else {
-                lv_color_t c = connected ? lv_color_hex(0x00E676) : lv_color_hex(0x6D7E9A);
+                lv_color_t c = g_applied_night_red
+                                   ? (connected ? lv_color_hex(0xFF3333) : lv_color_hex(0x881A1A))
+                                   : (connected ? lv_color_hex(0x00E676) : lv_color_hex(0x6D7E9A));
+                lv_color_t b = g_applied_night_red
+                                   ? (connected ? lv_color_hex(0xCC2222) : lv_color_hex(0x4D1010))
+                                   : (connected ? lv_color_hex(0x00E676) : lv_color_hex(0x263856));
                 lv_obj_set_style_text_color(g_d_ble_lbl, c, 0);
-                lv_obj_set_style_border_color(g_d_ble_pill,
-                                              connected ? lv_color_hex(0x00E676) : lv_color_hex(0x263856), 0);
+                lv_obj_set_style_border_color(g_d_ble_pill, b, 0);
                 lv_label_set_text(g_d_ble_lbl, connected ? LV_SYMBOL_BLUETOOTH " SYNC" : LV_SYMBOL_BLUETOOTH " ADV");
             }
         }
     } else if (g_active_face == WF_ORBITAL) {
         if (g_o_ble_dot) {
             if (!en) {
-                lv_obj_set_style_bg_color(g_o_ble_dot, lv_color_hex(0x2E1418), 0);
-                lv_obj_set_style_border_color(g_o_ble_dot, lv_color_hex(0xFF5252), 0);
+                lv_obj_set_style_bg_color(g_o_ble_dot, g_applied_night_red ? lv_color_hex(0x200404) : lv_color_hex(0x2E1418), 0);
+                lv_obj_set_style_border_color(g_o_ble_dot, g_applied_night_red ? lv_color_hex(0x661212) : lv_color_hex(0xFF5252), 0);
             } else {
-                lv_obj_set_style_bg_color(g_o_ble_dot,
-                                          connected ? lv_color_hex(0x00E676) : lv_color_hex(0x3B4E6B), 0);
-                lv_obj_set_style_border_color(g_o_ble_dot, lv_color_hex(0x1D2F4D), 0);
+                lv_color_t bg = g_applied_night_red
+                                    ? (connected ? lv_color_hex(0xFF3333) : lv_color_hex(0x4D1010))
+                                    : (connected ? lv_color_hex(0x00E676) : lv_color_hex(0x3B4E6B));
+                lv_color_t bd = g_applied_night_red ? lv_color_hex(0x2A0606) : lv_color_hex(0x1D2F4D);
+                lv_obj_set_style_bg_color(g_o_ble_dot, bg, 0);
+                lv_obj_set_style_border_color(g_o_ble_dot, bd, 0);
             }
         }
     }
