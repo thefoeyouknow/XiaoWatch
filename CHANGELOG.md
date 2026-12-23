@@ -4,7 +4,12 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
-## 2026-12-23 (Group 1 + Group 2 UI/UX Upgrade Bundle)
+## 2026-12-23 (Group 1 + Group 2 UI/UX Upgrade Bundle — `a007d9b`, `23dcff6`, `e629f07`, `99d7c94`)
+### Fixes & Polish (`23dcff6`, `e629f07`, `99d7c94`)
+- **Calendar sync JSON & handshake (`23dcff6`):** Fixed `force_calendar_sync` to include `"ids":[]` (eliminating Gadgetbridge malformed JSON warning) and added auto-reply to `force_calendar_sync_start`.
+- **All-day calendar timezone fix (`e629f07`):** Kept `allDay` event timestamps in UTC so they no longer shift one day early in negative UTC offsets (e.g., Dec 24 stays Dec 24).
+- **Complete Night Red palette (`99d7c94`):** Extended dark-red monochrome styling to battery (`%` + 5-bar icon + arcs), BLE (`SYNC`/`ADV`/`OFF` pill + Orbital dot), weather meteocons/temp/Hi-Lo, date apertures, Orbital Steps arc, face-switch toast, and the unread notification dot.
+
 ### Watch Face & Glanceable Upgrades
 - **Tappable Watch-Face Complications** (`watch_faces.c`, `ui.c`):
   - Tap **Weather pill** -> opens `Weather` applet directly (returns to watch face on close).
