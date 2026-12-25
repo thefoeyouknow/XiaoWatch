@@ -103,11 +103,11 @@ class OtaUpdateController(
 
     private val progressListener = object : DfuProgressListenerAdapter() {
         override fun onDeviceConnecting(deviceAddress: String) {
-            _state.update { it.copy(stage = OtaStage.FLASHING, statusMessage = "Connecting to DFU bootloader…") }
+            _state.update { it.copy(stage = OtaStage.FLASHING, statusMessage = "Connecting to watch updater…") }
         }
 
         override fun onDfuProcessStarting(deviceAddress: String) {
-            _state.update { it.copy(stage = OtaStage.FLASHING, flashPct = 0, statusMessage = "Starting firmware upload…") }
+            _state.update { it.copy(stage = OtaStage.FLASHING, flashPct = 0, statusMessage = "Starting transfer (~9–10 min)…") }
         }
 
         override fun onProgressChanged(
@@ -231,7 +231,13 @@ class OtaUpdateController(
     private val logListener = DfuLogListener { deviceAddress, level, message ->
         Log.i("XiaoWatchOta", "[$deviceAddress][$level] $message")
         val shortMsg = if (message.length > 96) message.take(93) + "…" else message
-        appendTrace("[$level] $shortMsg")
+        val line = "[$level] $shortMsg"
+        ble.logOta(line)
+        if (level >= 5) {
+            _state.update { st ->
+                st.copy(dfuTrace = (st.dfuTrace + line).takeLast(14))
+            }
+        }
     }
 
     init {
@@ -332,18 +338,18 @@ class OtaUpdateController(
 
             if (watchState.isConnected) {
                 _state.update {
-                    it.copy(stage = OtaStage.REBOOTING_DFU, statusMessage = "Rebooting watch into BLE DFU mode…")
+                    it.copy(stage = OtaStage.REBOOTING_DFU, statusMessage = "Preparing watch for update…")
                 }
                 ble.sendLine(WatchProtocol.buildEnterOta())
                 delay(700L)
                 ble.disconnect(clearReconnect = true)
                 delay(1_500L)
                 _state.update {
-                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Scanning for DFU bootloader (AdaDFU)…")
+                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Connecting to watch updater…")
                 }
             } else {
                 _state.update {
-                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Scanning for AdaDFU bootloader (recovery mode)…")
+                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Searching for watch updater…")
                 }
             }
 

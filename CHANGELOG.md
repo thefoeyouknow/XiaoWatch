@@ -4,6 +4,17 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (Friendly OTA Screens & Time Estimate — `v2.2.2`)
+### Firmware (`prj.conf`, `gadgetbridge.h`, `ui.c`)
+- Reworded the watch pre-OTA splash (`ui_show_ota_entering()`) into plain English with an honest duration note based on the measured `9m 25s` `v2.2.1` BLE OTA (`"WATCH UPDATE"` / `"UPDATING..."` / `"Takes ~10 minutes.\nScreen turns off while updating.\nKeep your phone nearby."`).
+- Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.2`**.
+
+### Android Companion App (`OtaProgressModal.kt`, `OtaUpdateController.kt`)
+- Updated checklist labels, info banner, and live status strings to plain English with a **`~9–10 minutes`** expectation.
+- Filtered verbose `level < 5` DFU logs out of the on-screen `dfuTrace` error box (still logged to Logcat and the Console tab) so actual status/error codes stay visible.
+
+---
+
 ## 2026-12-25 (Firmware Size Optimization `-Os` + BLE OTA Reliability — `v2.2.1`)
 ### Firmware (`prj.conf`, `CMakeLists.txt`, `ui.h`, `flight_log.c`, `slot_mode.c`, `gadgetbridge.h`)
 - Switched `CONFIG_SPEED_OPTIMIZATIONS=y` → **`CONFIG_SIZE_OPTIMIZATIONS=y`** (`-Os`), disabled `CONFIG_LV_FONT_MONTSERRAT_48` and 30 unused LVGL widgets, and removed unused `src/ui/fontawesome.c` (zero features or pixels removed).

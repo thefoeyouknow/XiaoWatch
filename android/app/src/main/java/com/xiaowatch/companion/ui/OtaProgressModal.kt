@@ -103,12 +103,12 @@ fun OtaProgressModal(
     }
 
     val steps = listOf(
-        "Download package" to (otaState.latestRelease?.otaZipName ?: "xiaowatch_ota.zip"),
-        "Reboot watch into DFU" to "",
-        "Connect to AdaDFU" to "",
-        "Transfer firmware over BLE" to "",
+        "Download update" to (otaState.latestRelease?.otaZipName ?: "xiaowatch_ota.zip"),
+        "Prepare watch for update" to "",
+        "Connect to updater" to "",
+        "Transfer update to watch" to "",
         "Verify & install on watch" to "",
-        "Reboot & confirm version" to ""
+        "Restart & confirm version" to ""
     )
 
     Dialog(
@@ -450,7 +450,7 @@ fun OtaProgressModal(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Your watch screen stays dark while the bootloader writes flash. Keep your phone nearby until Step 6 finishes.",
+                            text = "Updates take about 9–10 minutes. Your watch screen will stay dark while installing — keep your phone nearby until Step 6 finishes.",
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             color = XiaoColors.TextSecondary

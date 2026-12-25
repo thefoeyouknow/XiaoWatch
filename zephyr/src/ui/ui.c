@@ -7613,32 +7613,32 @@ void ui_show_ota_entering(void) {
     lv_obj_set_style_text_font(icon, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(icon, lv_color_hex(0x00E5FF), 0);
     lv_label_set_text(icon, LV_SYMBOL_DOWNLOAD);
-    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -52);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -58);
 
     lv_obj_t *kicker = lv_label_create(g_ota_modal);
     lv_obj_set_style_text_font(kicker, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_letter_space(kicker, 2, 0);
     lv_obj_set_style_text_color(kicker, lv_color_hex(0x00E5FF), 0);
-    lv_label_set_text(kicker, "BLE UPDATE");
-    lv_obj_align(kicker, LV_ALIGN_CENTER, 0, -18);
+    lv_label_set_text(kicker, "WATCH UPDATE");
+    lv_obj_align(kicker, LV_ALIGN_CENTER, 0, -28);
 
     lv_obj_t *title = lv_label_create(g_ota_modal);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_label_set_text(title, "ENTERING DFU");
-    lv_obj_align(title, LV_ALIGN_CENTER, 0, 6);
+    lv_label_set_text(title, "UPDATING...");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -6);
 
     lv_obj_t *sub = lv_label_create(g_ota_modal);
     lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
     lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(sub, 184);
-    lv_label_set_text(sub, "Screen blanks during flash.\nKeep phone nearby.");
-    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 40);
+    lv_obj_set_width(sub, 186);
+    lv_label_set_text(sub, "Takes ~10 minutes.\nScreen turns off while updating.\nKeep your phone nearby.");
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 38);
 
     lv_obj_t *pill = lv_obj_create(g_ota_modal);
     lv_obj_set_size(pill, 72, 22);
-    lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -20);
     lv_obj_set_style_bg_color(pill, lv_color_hex(0x0B1A2E), 0);
     lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(pill, lv_color_hex(0x00E5FF), 0);
