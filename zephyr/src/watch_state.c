@@ -48,6 +48,11 @@ static ws_media_t ws_media;
 static atomic_t media_gen = ATOMIC_INIT(0);
 static ws_call_t ws_call;
 static atomic_t call_gen = ATOMIC_INIT(0);
+static atomic_t cfg_gen = ATOMIC_INIT(0);
+
+uint32_t ws_cfg_get_gen(void) {
+    return (uint32_t)atomic_get(&cfg_gen);
+}
 
 void ws_get(watch_state_t *out) {
     k_mutex_lock(&ws_lock, K_FOREVER);
@@ -137,6 +142,7 @@ void ws_set_step_goal(uint32_t goal) {
     ws.step_goal = goal;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -225,6 +231,7 @@ void ws_set_sleep_timeout_sec(uint32_t sec) {
     k_mutex_unlock(&ws_lock);
     ws_activity();
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -243,6 +250,7 @@ void ws_set_brightness_pct(uint8_t pct) {
     k_mutex_unlock(&ws_lock);
     ws_activity();
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -260,6 +268,7 @@ void ws_set_time_format_12h(bool is_12h) {
     ws.time_format_12h = is_12h;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -275,6 +284,7 @@ void ws_set_wrist_wake_en(bool en) {
     ws.wrist_wake_en = en;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -292,6 +302,7 @@ void ws_set_watch_face(uint8_t face) {
     ws.watch_face = face;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -325,6 +336,7 @@ void ws_set_alert_mode(uint8_t mode) {
     ws.alert_mode = mode;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -342,6 +354,7 @@ void ws_set_ble_enabled(bool en) {
     ws.ble_enabled = en;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -385,6 +398,7 @@ void ws_set_accent_theme(uint8_t theme) {
     ws.accent_theme = theme;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -404,6 +418,7 @@ void ws_set_dual_tz_offset_h(int8_t offset_h) {
     ws.dual_tz_offset_h = offset_h;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }
@@ -422,6 +437,7 @@ void ws_set_night_red_mode(uint8_t mode) {
     ws.night_red_mode = mode;
     k_mutex_unlock(&ws_lock);
     if (changed) {
+        atomic_inc(&cfg_gen);
         slot_mode_schedule_save();
     }
 }

@@ -250,6 +250,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     uint32_t last_wx_gen = ws_weather_get_gen();
     uint32_t last_med_gen = ws_media_get_gen();
     uint32_t last_cal_gen = ws_cal_get_gen();
+    uint32_t last_cfg_gen = ws_cfg_get_gen();
     uint32_t last_call_gen = ws_call_get_gen();
     uint32_t last_alm_gen = alarms_get_gen();
     int64_t last_alm_pulse_ms = 0;
@@ -374,6 +375,13 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             if (cur_calg != last_cal_gen) {
                 last_cal_gen = cur_calg;
                 ui_refresh_calendar();
+            }
+
+            uint32_t cur_cfgg = ws_cfg_get_gen();
+            if (cur_cfgg != last_cfg_gen) {
+                last_cfg_gen = cur_cfgg;
+                ui_refresh_style();
+                ui_refresh_settings();
             }
 
             if (s.time_valid && s.time.tm_sec != last_sec) {
@@ -676,6 +684,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                     last_alm_pulse_ms = k_uptime_get();
                 }
                 ui_refresh_style();
+                ui_refresh_settings();
+                last_cfg_gen = ws_cfg_get_gen();
                 /* Auto-return to center watch face after >= 60 s of sleep (unless alarm/timer/call active) */
                 ws_call_t wake_call;
                 ws_get_call(&wake_call);

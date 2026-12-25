@@ -4,6 +4,20 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (Live Remote BLE Config Refresh `v2.1.1` + 1:1 Watch Face Previews)
+### Firmware (`v2.1.1` — `watch_state.h/.c`, `gadgetbridge.c/.h`, `watch_faces.c`, `main.c`, `prj.conf`)
+- Added atomic **`ws_cfg_get_gen()`** configuration generation counter incremented whenever any watch setting changes (`watch_face`, `accent_theme`, `night_red_mode`, `dual_tz_offset_h`, `time_format_12h`, `brightness_pct`, `sleep_timeout_sec`, `wrist_wake_en`, `alert_mode`, `step_goal`, `ble_enabled`).
+- Updated `xw_cfg_set` to wake the watch UI immediately (`ws_activity_tagged("ble_cfg")`) when remote changes arrive from the Android companion app.
+- Updated `wf_refresh_style()` to rebuild immediately on remote `watch_face` switches (notifying `g_on_change` for the Faces applet) and refresh 12H/24H formatting live, polled on the LVGL UI thread and on wake from sleep.
+- Bumped `XW_FW_VERSION` and `CONFIG_BT_DIS_FW_REV_STR` to **`2.1.1`** (keeping Gadgetbridge's `{"t":"ver","fw":"1.1.023","hw":"BANGLEJS"}` intact) and packaged `zephyr.uf2` + `xiaowatch_ota.zip`.
+
+### Android Companion App (`WatchFacePreview.kt`)
+- Rebuilt **Digital**, **Pilot**, and **Orbital** Canvas previews on exact `240×240` GC9A01A firmware coordinates (`u = r / 120f`) with `fontMetrics` vertical centering (`drawCenteredTextMiddle`).
+- **Digital** now faithfully matches `build_face_digital()` + `digital_bg_draw_cb()`: dual side bezel arcs (left Steps, right Battery filling upward with radial ticks), top beveled calendar pill, dead-centered bold `HH:MM`, flanked `AM/PM` + `SS` tactical rule strip, split `STEPS | POWER` row with vertical divider, and bottom bordered `BLE SYNC` / `BLE ADV` pill.
+- Aligned **Pilot** (hour numerals, 12 o'clock lume triangle + halo, recessed weather pill, emerald day-of-week, beveled date aperture, 6 o'clock battery subdial well, sword hands + red lollipop second hand) and **Orbital** (side Steps/Battery arcs, outer live seconds sweep + orbital pip, 60-tick chapter ring, 12 o'clock diamond, top date/weather pills, 9 o'clock BLE dot, 3 o'clock steps, 6 o'clock battery, Dauphine hands).
+
+---
+
 ## 2026-12-25 (Native Android Companion App + Backward-Compatible `xw_*` BLE Extensions)
 ### Android Companion App (`android/` — Kotlin + Jetpack Compose, Material 3, Pixel 10a / API 36)
 - **Full Gadgetbridge-Compatible BLE NUS Engine (`BleWatchManager`, `WatchProtocol`, `XiaoWatchBleService`):**
@@ -18,7 +32,8 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
   - Direct **Android CalendarContract** reader (per-calendar picker, next 16 events, exact UTC midnight preservation for all-day events).
   - **Find Watch** / **Find Phone** (alarm ringtone + vibration + Stop notification).
 - **Local Health & Activity DB (`XiaoWatchDatabase` — Room):** Stores 10-minute `actfetch` + live `act` buckets and MAX30102-ready `heart_rate_samples` with 24-hour and 7-day charts.
-- **5-Tab Dark Horology Compose UI:** Watch Dashboard (battery ring, quick actions, 2×2 glance cards, scanner sheet), Health, Controls (face, 5 accent themes, Night Red, Dual TZ, brightness, timeout, 12h/24h, lift-to-wake, Alert Mode, 3-slot alarms, Weather/Calendar), Alerts (Pixel permissions checklist + app filter), and live BLE NUS Console + Power Diagnostics.
+- **5-Tab Dark Horology Compose UI:** Watch Dashboard (live round watch face preview hero, quick actions, 2×2 glance cards, scanner sheet, User Guide shortcut), Health, Controls (live 3-face Watch Face Gallery, 5 accent themes, Night Red, Dual TZ, brightness, timeout, 12h/24h, lift-to-wake, Alert Mode, 3-slot alarms, Weather/Calendar), Alerts (Pixel permissions checklist + app filter), and live BLE NUS Console + Power Diagnostics.
+- **Built-In Searchable User Guide (`GuideScreen.kt`):** Accessible from the top-bar `?` icon and Dashboard card, featuring a visual 5-panel navigation cross diagram, category chips, searchable accordions, safety warnings (LiPo polarity, side power switch, Rev 1.1+ DIP switches), assembly/printing tips, and troubleshooting reference.
 - **Unit Tests:** `WatchProtocolTest` covers time/TZ formatting, JSON escaping, emoji stripping, UTC all-day calendar preservation, WMO weather mapping, and Gadgetbridge/`xw_*` parsing.
 
 ### Firmware (`zephyr/src/ble/gadgetbridge.c`, `slot_mode.h/.c`, `prj.conf` — `v2.1.0`)

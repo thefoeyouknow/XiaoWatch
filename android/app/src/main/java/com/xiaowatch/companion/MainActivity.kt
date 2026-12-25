@@ -16,28 +16,45 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -48,14 +65,17 @@ import com.xiaowatch.companion.ui.AlertsScreen
 import com.xiaowatch.companion.ui.ConsoleScreen
 import com.xiaowatch.companion.ui.ControlsScreen
 import com.xiaowatch.companion.ui.DashboardScreen
+import com.xiaowatch.companion.ui.GuideScreen
 import com.xiaowatch.companion.ui.HealthScreen
 import com.xiaowatch.companion.ui.MainViewModel
 import com.xiaowatch.companion.ui.theme.XiaoColors
 import com.xiaowatch.companion.ui.theme.XiaoWatchTheme
 
+private const val ROUTE_GUIDE = "guide"
+
 private enum class Dest(val route: String, val label: String, val icon: ImageVector) {
     Dashboard("dashboard", "Watch", Icons.Rounded.Watch),
-    Health("health", "Health", Icons.Rounded.DirectionsWalk),
+    Health("health", "Health", Icons.AutoMirrored.Rounded.DirectionsWalk),
     Controls("controls", "Controls", Icons.Rounded.Tune),
     Alerts("alerts", "Alerts", Icons.Rounded.Notifications),
     Console("console", "Console", Icons.Rounded.Terminal)
@@ -106,6 +126,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -115,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 val nav = rememberNavController()
                 val backStack by nav.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route ?: Dest.Dashboard.route
+                val liveState by vm.liveState.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val banner by vm.statusBanner.collectAsState()
 
@@ -127,23 +149,63 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     containerColor = XiaoColors.Background,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
+                    topBar = {
+                        if (currentRoute != ROUTE_GUIDE) {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = XiaoColors.Background,
+                                    titleContentColor = XiaoColors.TextPrimary
+                                ),
+                                title = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "XIAOWATCH",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            letterSpacing = 2.sp
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (liveState.isConnected) XiaoColors.Emerald else XiaoColors.Border)
+                                        )
+                                    }
+                                },
+                                actions = {
+                                    IconButton(onClick = { nav.navigate(ROUTE_GUIDE) }) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                            contentDescription = "User Guide",
+                                            tint = XiaoColors.Cyan
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    },
                     bottomBar = {
-                        NavigationBar(containerColor = XiaoColors.Surface) {
-                            Dest.entries.forEach { d ->
-                                NavigationBarItem(
-                                    selected = currentRoute == d.route,
-                                    onClick = {
-                                        if (currentRoute != d.route) {
-                                            nav.navigate(d.route) {
-                                                popUpTo(Dest.Dashboard.route) { saveState = true }
-                                                launchSingleTop = true
-                                                restoreState = true
+                        if (currentRoute != ROUTE_GUIDE) {
+                            NavigationBar(containerColor = XiaoColors.Surface) {
+                                Dest.entries.forEach { d ->
+                                    NavigationBarItem(
+                                        selected = currentRoute == d.route,
+                                        onClick = {
+                                            if (currentRoute != d.route) {
+                                                nav.navigate(d.route) {
+                                                    popUpTo(Dest.Dashboard.route) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
                                             }
-                                        }
-                                    },
-                                    icon = { Icon(d.icon, contentDescription = d.label) },
-                                    label = { Text(d.label) }
-                                )
+                                        },
+                                        icon = { Icon(d.icon, contentDescription = d.label) },
+                                        label = { Text(d.label) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -158,7 +220,8 @@ class MainActivity : ComponentActivity() {
                                 DashboardScreen(
                                     vm = vm,
                                     onRequestCompanionPair = { launchCompanionPairing() },
-                                    onEnsureBlePermissions = { ensureBlePermissions() }
+                                    onEnsureBlePermissions = { ensureBlePermissions() },
+                                    onOpenGuide = { nav.navigate(ROUTE_GUIDE) }
                                 )
                             }
                             composable(Dest.Health.route) { HealthScreen(vm) }
@@ -170,6 +233,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             composable(Dest.Console.route) { ConsoleScreen(vm) }
+                            composable(ROUTE_GUIDE) {
+                                GuideScreen(onBack = { nav.popBackStack() })
+                            }
                         }
                     }
                 }

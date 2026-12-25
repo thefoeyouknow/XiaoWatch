@@ -1882,18 +1882,21 @@ void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
 void wf_refresh_style(void) {
     watch_state_t s;
     ws_get(&s);
+    uint8_t target_face = (s.watch_face < WF_COUNT) ? s.watch_face : WF_PILOT;
+    bool face_changed = (target_face != g_active_face);
     bool red = ws_is_night_red_active(&s);
-    if (s.accent_theme != g_applied_theme ||
+    if (face_changed ||
+        s.accent_theme != g_applied_theme ||
         s.dual_tz_offset_h != g_applied_dual_tz ||
         red != g_applied_night_red) {
+        g_active_face = target_face;
         g_applied_theme = s.accent_theme;
         g_applied_dual_tz = s.dual_tz_offset_h;
         g_applied_night_red = red;
         if (g_root) {
-            uint8_t cur = g_active_face;
             clear_widget_ptrs();
             lv_obj_clean(g_root);
-            switch (cur) {
+            switch (g_active_face) {
             case WF_DIGITAL: build_face_digital(g_root); break;
             case WF_ORBITAL: build_face_orbital(g_root); break;
             case WF_PILOT:
@@ -1902,6 +1905,11 @@ void wf_refresh_style(void) {
             sync_all_face_data();
             lv_obj_invalidate(g_root);
         }
+        if (face_changed && g_on_change) {
+            g_on_change(g_active_face);
+        }
+    } else {
+        wf_refresh_format();
     }
 }
 

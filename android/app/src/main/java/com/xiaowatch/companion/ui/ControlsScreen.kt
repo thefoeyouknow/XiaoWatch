@@ -55,11 +55,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.xiaowatch.companion.ota.OtaStage
 import com.xiaowatch.companion.protocol.WatchAlarm
 import com.xiaowatch.companion.protocol.WatchConfigPatch
 import com.xiaowatch.companion.ui.theme.XiaoColors
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,6 +71,7 @@ fun ControlsScreen(vm: MainViewModel) {
     val cityResults by vm.cityResults.collectAsState()
     val calendars by vm.deviceCalendars.collectAsState()
     val otaState by vm.otaState.collectAsState()
+    val steps by vm.todaySteps.collectAsState()
     val cfg = state.config
 
     var cityQuery by remember { mutableStateOf(prefs.weatherCity) }
@@ -116,14 +119,66 @@ fun ControlsScreen(vm: MainViewModel) {
                     Text("Watch Style & Settings", style = MaterialTheme.typography.titleMedium)
                 }
 
-                Text("Watch Face", style = MaterialTheme.typography.labelSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Pilot", "Digital", "Orbital").forEachIndexed { idx, label ->
-                        FilterChip(
-                            selected = cfg.watchFace == idx,
-                            onClick = { vm.patchWatchConfig(WatchConfigPatch(watchFace = idx)) },
-                            label = { Text(label) }
-                        )
+                Text("Watch Face Gallery", style = MaterialTheme.typography.labelSmall)
+                val galleryTemp = if (prefs.lastWeather.isValid) {
+                    if (prefs.useMetric) "${prefs.lastWeather.tempK - 273}°"
+                    else "${((prefs.lastWeather.tempK - 273.15) * 9 / 5 + 32).roundToInt()}°"
+                } else "72°"
+                val faceMeta = listOf("Pilot" to "Flieger", "Digital" to "DIN 58", "Orbital" to "Telemetry")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    faceMeta.forEachIndexed { idx, (name, sub) ->
+                        val selected = cfg.watchFace == idx
+                        val accentCol = if (cfg.nightRedMode == 2) Color(0xFFFF2828)
+                            else XiaoColors.Accents[cfg.accentTheme.coerceIn(0, 4)].first
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (selected) accentCol.copy(alpha = 0.14f) else XiaoColors.SurfaceElevated)
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) accentCol else XiaoColors.Border,
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .clickable { vm.patchWatchConfig(WatchConfigPatch(watchFace = idx)) }
+                                .padding(vertical = 10.dp, horizontal = 4.dp)
+                        ) {
+                            WatchFacePreview(
+                                data = WatchFacePreviewData(
+                                    faceIndex = idx,
+                                    accentTheme = cfg.accentTheme,
+                                    nightRedMode = cfg.nightRedMode,
+                                    timeFormat12h = cfg.timeFormat12h,
+                                    dualTzOffsetH = cfg.dualTzOffsetH,
+                                    batteryPct = if (state.batteryPct >= 0) state.batteryPct else 84,
+                                    charging = state.charging,
+                                    steps = if (steps > 0) steps else 4280,
+                                    stepGoal = prefs.dailyStepGoal.coerceAtLeast(1),
+                                    bleConnected = state.isConnected,
+                                    weatherTempStr = galleryTemp,
+                                    weatherCond = prefs.lastWeather.condition.ifBlank { "Clear" }
+                                ),
+                                sizeDp = 82.dp,
+                                showBezel = true,
+                                liveTick = true
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = name,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) accentCol else XiaoColors.TextPrimary
+                            )
+                            Text(
+                                text = sub,
+                                fontSize = 10.sp,
+                                color = XiaoColors.TextSecondary
+                            )
+                        }
                     }
                 }
 

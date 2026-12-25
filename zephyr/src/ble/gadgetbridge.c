@@ -342,6 +342,7 @@ static void handle_gb_json(const char *json) {
         }
         if (changed) {
             slot_mode_schedule_save();
+            ws_activity_tagged("ble_cfg");
         }
         watch_state_t s;
         char buf[216];

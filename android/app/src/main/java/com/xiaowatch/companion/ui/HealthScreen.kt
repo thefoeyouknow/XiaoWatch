@@ -16,7 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
@@ -83,7 +83,7 @@ fun HealthScreen(vm: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.DirectionsWalk, contentDescription = null, tint = XiaoColors.Emerald)
+                        Icon(Icons.AutoMirrored.Rounded.DirectionsWalk, contentDescription = null, tint = XiaoColors.Emerald)
                         Spacer(Modifier.width(8.dp))
                         Text("Activity", style = MaterialTheme.typography.titleMedium)
                     }

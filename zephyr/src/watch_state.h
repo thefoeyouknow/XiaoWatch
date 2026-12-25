@@ -68,6 +68,7 @@ void ws_restore_persisted_steps(uint32_t total_steps, const uint16_t hourly_in[2
 void ws_mark_steps_saved(uint32_t saved_steps);
 
 /* Settings Controls */
+uint32_t ws_cfg_get_gen(void);
 uint32_t ws_get_sleep_timeout_sec(void);
 void ws_set_sleep_timeout_sec(uint32_t sec);
 uint8_t ws_get_brightness_pct(void);

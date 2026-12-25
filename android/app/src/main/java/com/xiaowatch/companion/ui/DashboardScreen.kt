@@ -22,12 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
-import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Sync
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -80,7 +82,8 @@ import kotlin.math.roundToInt
 fun DashboardScreen(
     vm: MainViewModel,
     onRequestCompanionPair: () -> Unit,
-    onEnsureBlePermissions: () -> Boolean
+    onEnsureBlePermissions: () -> Boolean,
+    onOpenGuide: () -> Unit
 ) {
     val state by vm.liveState.collectAsState()
     val prefs by vm.prefs.collectAsState()
@@ -101,33 +104,59 @@ fun DashboardScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Watch Hero Card
+        // Watch Hero Card with Live Round Watch Face Preview
+        val heroTemp = if (prefs.lastWeather.isValid) {
+            if (prefs.useMetric) "${prefs.lastWeather.tempK - 273}°"
+            else "${((prefs.lastWeather.tempK - 273.15) * 9 / 5 + 32).roundToInt()}°"
+        } else "--"
+        val previewData = WatchFacePreviewData(
+            faceIndex = state.config.watchFace,
+            accentTheme = state.config.accentTheme,
+            nightRedMode = state.config.nightRedMode,
+            timeFormat12h = state.config.timeFormat12h,
+            dualTzOffsetH = state.config.dualTzOffsetH,
+            batteryPct = if (state.batteryPct >= 0) state.batteryPct else 80,
+            charging = state.charging,
+            steps = steps,
+            stepGoal = prefs.dailyStepGoal.coerceAtLeast(1),
+            bleConnected = state.isConnected,
+            weatherTempStr = heroTemp,
+            weatherCond = prefs.lastWeather.condition.ifBlank { "Clear" }
+        )
+
         Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = XiaoColors.Surface),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, XiaoColors.Border, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF1A2535), XiaoColors.Surface)
+                    )
+                )
+                .border(1.dp, XiaoColors.Border, RoundedCornerShape(24.dp))
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        BatteryRing(
-                            pct = state.batteryPct,
-                            connected = state.isConnected,
-                            charging = state.charging
+                    WatchFacePreview(
+                        data = previewData,
+                        sizeDp = 108.dp,
+                        showBezel = true,
+                        liveTick = true
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = state.deviceName.ifBlank { prefs.pairedName.ifBlank { "XiaoWatch" } },
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.width(16.dp))
-                        Column {
-                            Text(
-                                text = state.deviceName.ifBlank { prefs.pairedName.ifBlank { "XiaoWatch" } },
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                            Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             StatusPill(
                                 label = vm.connectionLabel(state.connectionState),
                                 connected = state.isConnected,
@@ -135,17 +164,20 @@ fun DashboardScreen(
                                     state.connectionState == BleConnectionState.CONNECTING ||
                                     state.connectionState == BleConnectionState.DISCOVERING
                             )
-                            Spacer(Modifier.height(4.dp))
-                            val meta = buildList {
-                                if (state.firmwareVersion.isNotBlank()) add("FW ${state.firmwareVersion}")
-                                if (state.isConnected && state.rssi != 0) add("${state.rssi} dBm")
-                                if (state.isConnected) add("MTU ${state.mtu}")
-                            }.joinToString(" • ")
-                            Text(
-                                text = meta.ifBlank { "Tap Pair / Scan to connect" },
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            if (state.batteryPct >= 0) {
+                                BatteryMiniPill(pct = state.batteryPct, charging = state.charging)
+                            }
                         }
+                        val meta = buildList {
+                            if (state.xwVersion.isNotBlank()) add("v${state.xwVersion}")
+                            else if (state.firmwareVersion.isNotBlank()) add("FW ${state.firmwareVersion}")
+                            if (state.isConnected && state.rssi != 0) add("${state.rssi} dBm")
+                            if (state.isConnected) add("MTU ${state.mtu}")
+                        }.joinToString(" • ")
+                        Text(
+                            text = meta.ifBlank { "Tap Pair / Scan to connect" },
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
 
@@ -185,7 +217,7 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Cyan, contentColor = Color(0xFF001C24))
                         ) {
-                            Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (prefs.pairedMac.isNotBlank()) "Reconnect" else "Pair Watch")
                         }
@@ -305,7 +337,7 @@ fun DashboardScreen(
             val pct = ((steps * 100f) / goal).roundToInt().coerceIn(0, 999)
             GlanceCard(
                 modifier = Modifier.weight(1f),
-                icon = Icons.Rounded.DirectionsWalk,
+                icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
                 tint = XiaoColors.Emerald,
                 title = "Steps Today",
                 value = "%,d".format(steps),
@@ -377,6 +409,32 @@ fun DashboardScreen(
                     "Time: ${state.lastSyncTimeMs.formatTime(fmt)}  •  Weather: ${state.lastWeatherSyncMs.formatTime(fmt)}  •  Calendar: ${state.lastCalendarSyncMs.formatTime(fmt)}",
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+        }
+
+        // User Guide Shortcut Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = XiaoColors.SurfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, XiaoColors.Cyan.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenGuide)
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, tint = XiaoColors.Cyan)
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("User Guide & Troubleshooting", style = MaterialTheme.typography.titleMedium)
+                        Text("5-panel gestures, BLE OTA, assembly checks & tips", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Text("Open", color = XiaoColors.Cyan, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
         }
     }
@@ -559,6 +617,33 @@ private fun BatteryRing(pct: Int, connected: Boolean, charging: Boolean) {
                 color = XiaoColors.TextPrimary
             )
         }
+    }
+}
+
+@Composable
+private fun BatteryMiniPill(pct: Int, charging: Boolean) {
+    val col = when {
+        pct in 0..20 -> XiaoColors.Crimson
+        charging -> XiaoColors.Emerald
+        else -> XiaoColors.Cyan
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(col.copy(alpha = 0.16f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        if (charging) {
+            Icon(
+                Icons.Rounded.BatteryChargingFull,
+                contentDescription = "Charging",
+                tint = col,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(Modifier.width(2.dp))
+        }
+        Text("$pct%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = col)
     }
 }
 
