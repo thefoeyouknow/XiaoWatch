@@ -34,7 +34,16 @@ Hardware target: Seeed XIAO nRF52840 Sense + Seeed 1.28" Round Display (`GC9A01A
 
 ---
 
-## Phase 4 — Future / Exploratory Ideas
+## Phase 4 — Native Android Companion App (`android/`) *(In Progress — v1 Built)*
+- [x] Kotlin + Jetpack Compose (Material 3) companion app under `android/` (`minSdk 26`, `targetSdk 36`, Pixel 10a ready)
+- [x] Full Gadgetbridge BLE NUS parity: Time/TZ, Notifications (per-app filter + two-way dismiss), MediaSession bridge, Incoming Calls, built-in Open-Meteo Weather, native CalendarContract sync (16 events, UTC all-day safe), Find Watch/Phone, and `actfetch` Room DB with 24h/7d charts + MAX30102 HR readiness
+- [x] Backward-compatible `xw_*` firmware extensions (`xw_cfg_get/set`, `xw_alarm_get/set`, `xw_diag_get`) for phone-side settings, 3-slot alarms, and live power diagnostics + NUS console
+- [ ] Optional Android Health Connect export (steps & MAX30102 HR/SpO2)
+- [ ] Favorite Contacts sync + wrist-initiated outbound calling (`TelecomManager`)
+- [ ] Wireless BLE log pull (`/SD:/WATCH.LOG`) & custom watchface background image uploader
+- [x] Wireless BLE DFU (`xw_ota` → Adafruit `AdaDFU` `0xA8` + Nordic Android DFU library + GitHub Releases auto-check with user confirmation + `scripts/make_ota_zip.py`)
+
+## Phase 5 — Future / Exploratory Ideas
 - [ ] On-demand PDM microphone utilities (strictly power-gated OFF in sleep):
   - Voice memo recorder to `/SD:/MEMOS/*.WAV` (16 kHz / 16-bit mono PCM)
   - Round-bezel chromatic instrument tuner (integer pitch detection, no FPU)

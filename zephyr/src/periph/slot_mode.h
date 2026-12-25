@@ -75,6 +75,12 @@ void slot_mode_request_switch(slot_mode_t new_mode);
  */
 void slot_mode_enter_dfu(void);
 
+/*
+ * Reboot directly into Adafruit nRF52 BLE OTA DFU mode (AdaDFU) via GPREGRET = 0xA8 + cold reset.
+ * Triggered remotely by {"t":"xw_ota"} over BLE NUS.
+ */
+void slot_mode_enter_ota_dfu(void);
+
 #ifdef __cplusplus
 }
 #endif

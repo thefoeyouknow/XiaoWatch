@@ -30,3 +30,12 @@ app/build/
 build_zephyr/
 .west/
 *.uf2
+xiaowatch_ota.zip
+
+# Android companion build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+

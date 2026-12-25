@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">XiaoWatch</string>
+    <string name="notification_listener_label">XiaoWatch Notifications</string>
+    <string name="ble_channel_name">Watch Connection</string>
+    <string name="ble_channel_desc">Persistent BLE link status for XiaoWatch</string>
+    <string name="find_channel_name">Find My Phone</string>
+    <string name="find_channel_desc">Alerts triggered when Find My Phone is pressed on the watch</string>
+</resources>

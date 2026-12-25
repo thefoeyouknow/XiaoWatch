@@ -211,6 +211,9 @@ static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_fn);
 static void dfu_reboot_work_fn(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(dfu_reboot_work, dfu_reboot_work_fn);
 
+static void ota_dfu_reboot_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(ota_dfu_reboot_work, ota_dfu_reboot_work_fn);
+
 /* ============================================================================
  * Settings Subsystem Handler
  * ============================================================================ */
@@ -915,4 +918,31 @@ static void dfu_reboot_work_fn(struct k_work *work) {
 void slot_mode_enter_dfu(void) {
     usonic_stop_all();
     k_work_reschedule(&dfu_reboot_work, K_MSEC(150));
+}
+
+static void ota_dfu_reboot_work_fn(struct k_work *work) {
+    ARG_UNUSED(work);
+
+    slot_mode_save_steps_now();
+    slot_mode_save_power_now();
+    slot_mode_save_alarms_now();
+
+    k_mutex_lock(&usb_lock, K_FOREVER);
+    if (usb_enabled) {
+        (void)usbd_disable(&xw_usbd);
+        usb_enabled = false;
+    }
+    k_mutex_unlock(&usb_lock);
+
+    k_msleep(60);
+
+    /* Adafruit nRF52 Bootloader DFU_MAGIC_OTA_RESET (0xA8) -> cold-boot into BLE AdaDFU */
+    NRF_POWER->GPREGRET = 0xA8U;
+    __DSB();
+    sys_reboot(SYS_REBOOT_COLD);
+}
+
+void slot_mode_enter_ota_dfu(void) {
+    usonic_stop_all();
+    k_work_reschedule(&ota_dfu_reboot_work, K_MSEC(350));
 }

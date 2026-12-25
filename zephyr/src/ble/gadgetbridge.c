@@ -17,7 +17,9 @@
 #include "gadgetbridge.h"
 #include "ble_nus.h"
 #include "sensors/rtc_sync.h"
+#include "periph/alarms.h"
 #include "periph/health_log.h"
+#include "periph/slot_mode.h"
 #include "periph/usonic.h"
 #include "watch_state.h"
 
@@ -279,6 +281,155 @@ static void handle_gb_json(const char *json) {
     } else if (strcmp(type, "vibrate") == 0) {
         ws_activity_tagged("gb_vibe");
         usonic_play_pattern(USONIC_PAT_FIND);
+    } else if (strcmp(type, "xw_cfg_get") == 0) {
+        watch_state_t s;
+        char buf[216];
+        ws_get(&s);
+        int len = snprintf(buf, sizeof(buf),
+                           "{\"t\":\"xw_cfg\",\"ver\":\"%s\",\"face\":%u,\"accent\":%u,\"night_red\":%u,"
+                           "\"dual_tz\":%d,\"bri\":%u,\"to\":%u,\"h12\":%d,\"wrist\":%d,"
+                           "\"alert\":%u,\"goal\":%u,\"slot\":%u} \n",
+                           XW_FW_VERSION, s.watch_face, s.accent_theme, s.night_red_mode,
+                           (int)s.dual_tz_offset_h, s.brightness_pct,
+                           (unsigned)s.sleep_timeout_sec, s.time_format_12h ? 1 : 0,
+                           s.wrist_wake_en ? 1 : 0, s.alert_mode,
+                           (unsigned)s.step_goal, s.slot_mode);
+        if (len > 0) {
+            (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+        }
+    } else if (strcmp(type, "xw_cfg_set") == 0) {
+        long v = 0;
+        bool changed = false;
+        if (get_json_int(json, "face", &v) && v >= 0 && v <= 2) {
+            ws_set_watch_face((uint8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "accent", &v) && v >= 0 && v <= 4) {
+            ws_set_accent_theme((uint8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "night_red", &v) && v >= 0 && v <= 2) {
+            ws_set_night_red_mode((uint8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "dual_tz", &v) && v >= -12 && v <= 12) {
+            ws_set_dual_tz_offset_h((int8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "bri", &v) && v >= 10 && v <= 100) {
+            ws_set_brightness_pct((uint8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "to", &v) && v >= 0 && v <= 300) {
+            ws_set_sleep_timeout_sec((uint32_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "h12", &v)) {
+            ws_set_time_format_12h(v != 0);
+            changed = true;
+        }
+        if (get_json_int(json, "wrist", &v)) {
+            ws_set_wrist_wake_en(v != 0);
+            changed = true;
+        }
+        if (get_json_int(json, "alert", &v) && v >= 0 && v <= 2) {
+            ws_set_alert_mode((uint8_t)v);
+            changed = true;
+        }
+        if (get_json_int(json, "goal", &v) && v >= 500 && v <= 100000) {
+            ws_set_step_goal((uint32_t)v);
+            changed = true;
+        }
+        if (changed) {
+            slot_mode_schedule_save();
+        }
+        watch_state_t s;
+        char buf[216];
+        ws_get(&s);
+        int len = snprintf(buf, sizeof(buf),
+                           "{\"t\":\"xw_cfg\",\"ver\":\"%s\",\"face\":%u,\"accent\":%u,\"night_red\":%u,"
+                           "\"dual_tz\":%d,\"bri\":%u,\"to\":%u,\"h12\":%d,\"wrist\":%d,"
+                           "\"alert\":%u,\"goal\":%u,\"slot\":%u} \n",
+                           XW_FW_VERSION, s.watch_face, s.accent_theme, s.night_red_mode,
+                           (int)s.dual_tz_offset_h, s.brightness_pct,
+                           (unsigned)s.sleep_timeout_sec, s.time_format_12h ? 1 : 0,
+                           s.wrist_wake_en ? 1 : 0, s.alert_mode,
+                           (unsigned)s.step_goal, s.slot_mode);
+        if (len > 0) {
+            (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+        }
+    } else if (strcmp(type, "xw_alarm_get") == 0) {
+        for (uint8_t i = 0; i < ALARM_COUNT; i++) {
+            xw_alarm_t a;
+            char buf[80];
+            alarms_get(i, &a);
+            int len = snprintf(buf, sizeof(buf),
+                               "{\"t\":\"xw_alm\",\"i\":%u,\"h\":%u,\"m\":%u,\"en\":%u,\"rep\":%u} \n",
+                               (unsigned)i, a.hour, a.min, a.enabled ? 1U : 0U, a.repeat ? 1U : 0U);
+            if (len > 0) {
+                (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+            }
+        }
+    } else if (strcmp(type, "xw_alarm_set") == 0) {
+        long idx = -1, h = 7, m = 0, en = 0, rep = 1;
+        if (get_json_int(json, "i", &idx) && idx >= 0 && idx < (long)ALARM_COUNT) {
+            xw_alarm_t cur;
+            alarms_get((uint8_t)idx, &cur);
+            h = cur.hour;
+            m = cur.min;
+            en = cur.enabled;
+            rep = cur.repeat;
+            (void)get_json_int(json, "h", &h);
+            (void)get_json_int(json, "m", &m);
+            (void)get_json_int(json, "en", &en);
+            (void)get_json_int(json, "rep", &rep);
+            if (h < 0) {
+                h = 0;
+            }
+            if (h > 23) {
+                h = 23;
+            }
+            if (m < 0) {
+                m = 0;
+            }
+            if (m > 59) {
+                m = 59;
+            }
+            alarms_set((uint8_t)idx, (uint8_t)h, (uint8_t)m, en != 0, rep != 0);
+            slot_mode_schedule_alarms_save();
+            xw_alarm_t a;
+            char buf[80];
+            alarms_get((uint8_t)idx, &a);
+            int len = snprintf(buf, sizeof(buf),
+                               "{\"t\":\"xw_alm\",\"i\":%ld,\"h\":%u,\"m\":%u,\"en\":%u,\"rep\":%u} \n",
+                               idx, a.hour, a.min, a.enabled ? 1U : 0U, a.repeat ? 1U : 0U);
+            if (len > 0) {
+                (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+            }
+        }
+    } else if (strcmp(type, "xw_diag_get") == 0) {
+        watch_state_t s;
+        ws_power_diag_t d;
+        char buf[248];
+        ws_get(&s);
+        ws_get_power_diag(&d);
+        int len = snprintf(buf, sizeof(buf),
+                           "{\"t\":\"xw_diag\",\"ver\":\"%s\",\"mv\":%u,\"bat\":%u,\"chg\":%d,\"stp\":%u,"
+                           "\"imu_ok\":%d,\"slp_mv\":%u,\"slp_last\":%u,\"slp_tot\":%u,"
+                           "\"wk_t\":%u,\"wk_i\":%u,\"wk_b\":%u,\"imu_flt\":%u} \n",
+                           XW_FW_VERSION, s.batt_mv, s.batt_pct, s.charging ? 1 : 0, (unsigned)s.steps,
+                           s.imu_ok ? 1 : 0, d.sleep_enter_mv, (unsigned)d.last_sleep_sec,
+                           (unsigned)d.total_sleep_sec, (unsigned)d.wakes_touch,
+                           (unsigned)d.wakes_imu, (unsigned)d.wakes_ble,
+                           (unsigned)d.imu_filtered);
+        if (len > 0) {
+            (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
+        }
+    } else if (strcmp(type, "xw_ota") == 0) {
+        const char *ack = "{\"t\":\"xw_ota_ack\"} \n";
+        (void)ble_nus_send((const uint8_t *)ack, strlen(ack));
+        LOG_INF("[OTA] Remote BLE DFU requested -> rebooting into AdaDFU (0xA8)");
+        slot_mode_enter_ota_dfu();
     } else {
         LOG_DBG("Unhandled GB message type '%s'", type);
     }

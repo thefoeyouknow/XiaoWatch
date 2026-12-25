@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Round watch bezel -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,54m-24,0a24,24 0,1 1,48 0a24,24 0,1 1,-48 0"
+        android:strokeWidth="4.5"
+        android:strokeColor="#00D4FF" />
+    <!-- Subtle inner dial -->
+    <path
+        android:fillColor="#09131C"
+        android:pathData="M54,54m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0" />
+    <!-- Top & bottom lug hints -->
+    <path
+        android:fillColor="#00D4FF"
+        android:pathData="M45,24h18v5h-18zM45,79h18v5h-18z" />
+    <!-- Watch hands (10:10) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,54 L44,47 M54,54 L65,44"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Center pin -->
+    <path
+        android:fillColor="#FFB020"
+        android:pathData="M54,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

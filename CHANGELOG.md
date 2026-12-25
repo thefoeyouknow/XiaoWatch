@@ -4,6 +4,36 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (Native Android Companion App + Backward-Compatible `xw_*` BLE Extensions)
+### Android Companion App (`android/` — Kotlin + Jetpack Compose, Material 3, Pixel 10a / API 36)
+- **Full Gadgetbridge-Compatible BLE NUS Engine (`BleWatchManager`, `WatchProtocol`, `XiaoWatchBleService`):**
+  - Coroutine-serialized GATT write queue with `requestMtu(247)`, dynamic chunking, line-buffered RX, and auto-reconnect tuned for the watch's slow-advertising sleep (`1000–1280 ms`).
+  - `CompanionDeviceManager` pairing + persistent `connectedDevice` foreground service + `BootReceiver`.
+  - Automatic on-connect sync (`setTime`/`E.setTimeZone` → `actfetch` → Open-Meteo weather → Android Calendar → `xw_*` probe) + 30-min weather / 60-min time & calendar refresh loop.
+- **Complete Gadgetbridge Replacement Bridges:**
+  - Notifications (`XiaoWatchNotificationListener`) with per-app allowlist/all-apps toggle, emoji-to-ASCII sanitization, updates (`notify~`), and two-way dismissal (`notify-`).
+  - Active `MediaSessionManager` bridge (`musicinfo`/`musicstate` + play/pause/next/prev/volume controls).
+  - Incoming Call bridge (`CallBridge`) with contact-name lookup and `TelecomManager` accept/reject.
+  - Built-in **Open-Meteo Weather** (GPS or manual city search via geocoding API, °F/°C toggle, WMO→OWM code mapping — no Breezy Weather needed).
+  - Direct **Android CalendarContract** reader (per-calendar picker, next 16 events, exact UTC midnight preservation for all-day events).
+  - **Find Watch** / **Find Phone** (alarm ringtone + vibration + Stop notification).
+- **Local Health & Activity DB (`XiaoWatchDatabase` — Room):** Stores 10-minute `actfetch` + live `act` buckets and MAX30102-ready `heart_rate_samples` with 24-hour and 7-day charts.
+- **5-Tab Dark Horology Compose UI:** Watch Dashboard (battery ring, quick actions, 2×2 glance cards, scanner sheet), Health, Controls (face, 5 accent themes, Night Red, Dual TZ, brightness, timeout, 12h/24h, lift-to-wake, Alert Mode, 3-slot alarms, Weather/Calendar), Alerts (Pixel permissions checklist + app filter), and live BLE NUS Console + Power Diagnostics.
+- **Unit Tests:** `WatchProtocolTest` covers time/TZ formatting, JSON escaping, emoji stripping, UTC all-day calendar preservation, WMO weather mapping, and Gadgetbridge/`xw_*` parsing.
+
+### Firmware (`zephyr/src/ble/gadgetbridge.c`, `slot_mode.h/.c`, `prj.conf` — `v2.1.0`)
+- Added strictly additive, backward-compatible `xw_cfg_get`, `xw_cfg_set`, `xw_alarm_get`, `xw_alarm_set`, and `xw_diag_get` JSON handlers over NUS so the Android app can remotely edit watch settings/alarms and inspect power diagnostics. Zero unsolicited traffic — **100% compatible with Gadgetbridge**.
+- Added **`xw_ota` remote BLE DFU reboot trigger** (`NRF_POWER->GPREGRET = 0xA8U`, `DFU_MAGIC_OTA_RESET` → cold-boots straight into Adafruit's `AdaDFU` BLE bootloader after sending `{"t":"xw_ota_ack"}` and saving NVS state).
+- Added semver reporting (`XW_FW_VERSION = "2.1.0"`, `CONFIG_BT_DIS_FW_REV_STR="2.1.0"`) in `xw_cfg` and `xw_diag` `"ver"` fields while keeping Gadgetbridge's `{"t":"ver","fw":"1.1.023","hw":"BANGLEJS"}` unchanged.
+- Added pure-Python **`scripts/make_ota_zip.py`** packager (Nordic Legacy DFU `.zip` with CRC-16-CCITT `zephyr.dat` + `manifest.json`).
+
+### Android BLE OTA & GitHub Release Checker (`android/.../ota/`)
+- Added `FirmwareUpdateRepository` (checks `thefoeyouknow/XiaoWatch` `/releases/latest`, compares semver, downloads `.zip` OTA asset to cache).
+- Integrated **`no.nordicsemi.android:dfu:2.9.0`** (`XiaoWatchDfuService` + `OtaUpdateController`) with automatic `xw_ota` reboot → `AdaDFU` scan → progress bar → automatic reconnect.
+- Auto-checks GitHub Releases once when a connected watch reports its `xw_ver`, surfaces an update card on **Dashboard** and a full **Firmware & BLE OTA** card on **Controls**, and always asks for explicit user confirmation before downloading/flashing.
+
+---
+
 ## 2026-12-25 (MAX30102 Optical HR Back Cover + Curved-Horn Ergonomic Case & Bambu P1S Configs)
 ### 3D CAD (`cad/xiaowatch_case_AI.scad`, `cad/xiaowatch_case_hr.stl`, `cad/xiaowatch_back_hr_pod.stl`, `cad/xiaowatch_case_AI.3mf`)
 - **Single-Piece Centered MAX30102 Optical Pod Back Cover (`max_layout = "center_pod"`):**
