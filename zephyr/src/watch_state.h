@@ -199,6 +199,32 @@ uint8_t ws_cal_count(void);
 bool ws_cal_get_at(uint8_t idx, ws_cal_event_t *out);
 uint32_t ws_cal_get_gen(void);
 
+/* OTA Transition & Post-Update Bookend Flags */
+void ws_set_ota_entering(bool entering);
+bool ws_take_ota_entering(void);
+void ws_set_just_updated(bool updated);
+bool ws_take_just_updated(void);
+
+/* MAX30102 Optical Heart Rate & SpO2 Shared State */
+typedef struct {
+    bool     present;      /* true if MAX30102 detected on I2C1 (0x57) */
+    bool     measuring;    /* true while LEDs are actively sampling */
+    bool     contact;      /* true when optical skin contact detected */
+    uint8_t  bpm;          /* Last valid heart rate in BPM (0 = none) */
+    uint8_t  spo2;         /* Last valid SpO2 % (0 = none) */
+    uint8_t  confidence;   /* 0..100% signal quality */
+    int64_t  measured_ms;  /* k_uptime_get() of last valid sample */
+} ws_hr_t;
+
+void ws_set_hr(const ws_hr_t *hr);
+void ws_get_hr(ws_hr_t *out);
+bool ws_is_hr_present(void);
+uint32_t ws_hr_get_gen(void);
+void ws_hr_request_measure(bool enable);
+bool ws_hr_is_measure_requested(void);
+void ws_hr_request_reprobe(void);
+bool ws_hr_take_reprobe_request(void);
+
 #ifdef __cplusplus
 }
 #endif

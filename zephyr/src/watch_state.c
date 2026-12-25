@@ -854,3 +854,72 @@ bool ws_cal_get_at(uint8_t idx, ws_cal_event_t *out) {
 uint32_t ws_cal_get_gen(void) {
     return (uint32_t)atomic_get(&cal_gen);
 }
+
+static atomic_t ota_entering_flag = ATOMIC_INIT(0);
+static atomic_t just_updated_flag = ATOMIC_INIT(0);
+
+void ws_set_ota_entering(bool entering) {
+    atomic_set(&ota_entering_flag, entering ? 1 : 0);
+}
+
+bool ws_take_ota_entering(void) {
+    return atomic_cas(&ota_entering_flag, 1, 0);
+}
+
+void ws_set_just_updated(bool updated) {
+    atomic_set(&just_updated_flag, updated ? 1 : 0);
+}
+
+bool ws_take_just_updated(void) {
+    return atomic_cas(&just_updated_flag, 1, 0);
+}
+
+/* MAX30102 Optical Heart Rate & SpO2 Shared State */
+static ws_hr_t ws_hr;
+static atomic_t hr_gen = ATOMIC_INIT(0);
+static atomic_t hr_req_active = ATOMIC_INIT(0);
+static atomic_t hr_reprobe_req = ATOMIC_INIT(0);
+
+void ws_set_hr(const ws_hr_t *hr) {
+    if (!hr) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws_hr = *hr;
+    k_mutex_unlock(&ws_lock);
+    atomic_inc(&hr_gen);
+}
+
+void ws_get_hr(ws_hr_t *out) {
+    if (!out) return;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    *out = ws_hr;
+    k_mutex_unlock(&ws_lock);
+}
+
+bool ws_is_hr_present(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool p = ws_hr.present;
+    k_mutex_unlock(&ws_lock);
+    return p;
+}
+
+uint32_t ws_hr_get_gen(void) {
+    return (uint32_t)atomic_get(&hr_gen);
+}
+
+void ws_hr_request_measure(bool enable) {
+    atomic_set(&hr_req_active, enable ? 1 : 0);
+    k_sem_give(&sensor_wake_sem);
+}
+
+bool ws_hr_is_measure_requested(void) {
+    return atomic_get(&hr_req_active) != 0;
+}
+
+void ws_hr_request_reprobe(void) {
+    atomic_set(&hr_reprobe_req, 1);
+    k_sem_give(&sensor_wake_sem);
+}
+
+bool ws_hr_take_reprobe_request(void) {
+    return atomic_cas(&hr_reprobe_req, 1, 0);
+}

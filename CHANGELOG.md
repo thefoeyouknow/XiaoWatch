@@ -4,6 +4,32 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (MAX30102 Optical Heart Rate & SpO₂ Support — `v2.2.0`)
+### Firmware (`max30102.h/.c`, `watch_state.h/.c`, `watch_faces.h/.c`, `ui.h/.c`, `gadgetbridge.h/.c`, `main.c`, `prj.conf`)
+- **Auto-Detecting MAX30102 Driver (`src/sensors/max30102.c`):** Probes `I2C1 @ 0x57` (`PART_ID == 0x15`) cleanly on boot so watches without the sensor see zero errors and zero power drain. Runs on-demand dual Red+IR FIFO sampling (~25 Hz effective after 4× averaging) with pure-integer DC removal, adaptive peak-interval BPM detection, ratio-of-ratios SpO₂ over 25-sample windows, a 48-sample PPG pulse waveform ring buffer, a 45 s safety auto-stop timeout, and strict `<1 µA` hardware shutdown (`MODE_CFG = 0x80`) whenever idle or sleeping.
+- **Heart Rate & SpO₂ Applets (Launcher Expanded `10 → 12`):**
+  - When **MAX30102 is present:** Auto-starts sampling on open, shows large `28 px` live BPM / SpO₂%, live PPG waveform sparkline (**HR**), perimeter SpO₂ gauge arc (**SpO₂**), cross-readout pill, `Start / Stop` toggle, and quick `HR ↔ SpO2` switch pill. Leaving either applet shuts down LEDs immediately.
+  - When **sensor is absent:** Displays a clean **`MAX30102 Not Found`** card with wiring pinout (`3V3, GND, D4, D5`) and a **`Retry Scan`** button (`ws_hr_request_reprobe()`).
+- **Watch Face HR Telemetry Complication (`WF_COMP_HR`):** Added a tappable mini heart icon + BPM readout on **Pilot** (`-56, +19`), **Digital** (`0, -50` centered, or `+44, -50` alongside Dual TZ), and **Orbital** (`-44, +22`). Stays **completely hidden/empty** when no MAX30102 is detected.
+- **BLE & Diagnostics:** Added `gadgetbridge_tx_hr()` (`{"t":"act","stp":0,"hrm":...,"spo2":...,"rt":1}`) forwarded from `ble_thread` at `>= 5 s` cadence straight into the Android companion app's Room `heart_rate_samples` table, plus `hr_ok`/`bpm`/`spo2` in `xw_diag`. Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.0`**.
+- **BLE OTA Reliability:** Lowered Nordic DFU Packet Receipt Notifications (`PRN`) from `12` → **`8`** in `OtaUpdateController.kt` (matches `Adafruit_nRF52_Bootloader` buffer limit) and expanded `make_ota_zip.py` default `--sd-req` to `0x0123,0x0100,0x00B6,0xFFFE`.
+
+---
+
+## 2026-12-25 (Full-Lifecycle BLE OTA Progress Modal + Watch Bookend Screens `v2.1.2`)
+### Android Companion App (`OtaUpdateController.kt`, `OtaProgressModal.kt`, `MainActivity.kt`, `DashboardScreen.kt`, `ControlsScreen.kt`)
+- Added **`VALIDATING`** and **`RECONNECTING`** OTA stages so the app stays active after the DFU transfer finishes until the watch actually reboots, reconnects over BLE, and confirms its new `xw_ver` (25 s timeout fallback).
+- Added a dedicated dark-horology **`OtaProgressModal`** with a `136 dp` circular radial gauge (percentage + live `kB/s` speed during download/upload, spinning indeterminate arc during reboot/scan/verify/reconnect), a 6-step visual checklist, and a clear note explaining why the watch screen stays dark during `AdaDFU` flash writes.
+- Added `overlayVisible` / **View Progress** controls so hiding the modal never loses status; Dashboard and Controls cards now use `otaState.isActive` and indeterminate progress bars on non-percentage stages.
+
+### Firmware (`v2.1.2` — `watch_state.h/.c`, `slot_mode.c`, `gadgetbridge.c/.h`, `ui.h/.c`, `main.c`, `prj.conf`)
+- Added atomic `ws_set/take_ota_entering()` and `ws_set/take_just_updated()` flags.
+- **`xw_ota`** now wakes the watch and renders a full-circle **"BLE UPDATE / ENTERING DFU"** splash (`1000 ms` delay before cold-booting into `AdaDFU`).
+- Persisted firmware version in NVS (`"xw/fwver"`); on the first boot after an upgrade, the watch automatically displays an emerald **"UPDATE COMPLETE — v2.1.2 ✓"** confirmation modal (auto-dismisses after 4 s or tap to close).
+- Bumped `XW_FW_VERSION` and `CONFIG_BT_DIS_FW_REV_STR` to **`2.1.2`** and packaged `zephyr.uf2` + `xiaowatch_ota.zip`.
+
+---
+
 ## 2026-12-25 (Live Remote BLE Config Refresh `v2.1.1` + 1:1 Watch Face Previews)
 ### Firmware (`v2.1.1` — `watch_state.h/.c`, `gadgetbridge.c/.h`, `watch_faces.c`, `main.c`, `prj.conf`)
 - Added atomic **`ws_cfg_get_gen()`** configuration generation counter incremented whenever any watch setting changes (`watch_face`, `accent_theme`, `night_red_mode`, `dual_tz_offset_h`, `time_format_12h`, `brightness_pct`, `sleep_timeout_sec`, `wrist_wake_en`, `alert_mode`, `step_goal`, `ble_enabled`).

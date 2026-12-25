@@ -32,6 +32,7 @@
 #include "periph/alarms.h"
 #include "periph/sd_media.h"
 #include "sensors/imu.h"
+#include "sensors/max30102.h"
 
 LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 
@@ -368,6 +369,8 @@ static const uint8_t bright_vals[4] = {25, 50, 75, 100};
 typedef enum {
     APPLET_NONE = 0,
     APPLET_WEATHER,
+    APPLET_HR,
+    APPLET_SPO2,
     APPLET_ALARMS,
     APPLET_TIMER,
     APPLET_CALENDAR,
@@ -379,12 +382,14 @@ typedef enum {
     APPLET_NOTES,
 } applet_id_t;
 
-#define LAUNCHER_APP_COUNT 10U
+#define LAUNCHER_APP_COUNT 12U
 #define LAUNCHER_ROW_PITCH 50
 #define LAUNCHER_MAX_SCROLL ((int32_t)(LAUNCHER_APP_COUNT - 1U) * LAUNCHER_ROW_PITCH)
 
 static const applet_id_t g_app_ids[LAUNCHER_APP_COUNT] = {
     APPLET_WEATHER,
+    APPLET_HR,
+    APPLET_SPO2,
     APPLET_ALARMS,
     APPLET_TIMER,
     APPLET_CALENDAR,
@@ -2797,19 +2802,23 @@ void ui_refresh_settings(void) {
 
 static const uint32_t g_app_colors[LAUNCHER_APP_COUNT] = {
     0x00E5FF, /* 0: Weather */
-    0xFF7043, /* 1: Alarms */
-    0x26C6DA, /* 2: Timer */
-    0x42A5F5, /* 3: Calendar */
-    0x9D8CFF, /* 4: Media */
-    0x00E676, /* 5: Find Phone */
-    0xFFB300, /* 6: Faces & Style */
-    0x26ECFF, /* 7: Slot & SD */
-    0xFF4081, /* 8: Photos */
-    0x1DE9B6, /* 9: Notes */
+    0xFF5252, /* 1: Heart Rate */
+    0x29B6F6, /* 2: SpO2 */
+    0xFF7043, /* 3: Alarms */
+    0x26C6DA, /* 4: Timer */
+    0x42A5F5, /* 5: Calendar */
+    0x9D8CFF, /* 6: Media */
+    0x00E676, /* 7: Find Phone */
+    0xFFB300, /* 8: Faces & Style */
+    0x26ECFF, /* 9: Slot & SD */
+    0xFF4081, /* 10: Photos */
+    0x1DE9B6, /* 11: Notes */
 };
 
 static const uint32_t g_app_icon_bgs[LAUNCHER_APP_COUNT] = {
     0x0E2E3F, /* Weather */
+    0x3A141A, /* Heart Rate */
+    0x0F2B3D, /* SpO2 */
     0x381D14, /* Alarms */
     0x0E2D36, /* Timer */
     0x10263D, /* Calendar */
@@ -2823,6 +2832,8 @@ static const uint32_t g_app_icon_bgs[LAUNCHER_APP_COUNT] = {
 
 static const char *const g_app_names[LAUNCHER_APP_COUNT] = {
     "Weather",
+    "Heart Rate",
+    "SpO2",
     "Alarms",
     "Timer",
     "Calendar",
@@ -2836,6 +2847,8 @@ static const char *const g_app_names[LAUNCHER_APP_COUNT] = {
 
 static const char *const g_app_icons[LAUNCHER_APP_COUNT] = {
     NULL,             /* Weather: custom crisp mini sun */
+    NULL,             /* Heart Rate: custom crisp heart */
+    NULL,             /* SpO2: custom crisp droplet */
     LV_SYMBOL_BELL,   /* Alarms */
     NULL,             /* Timer: custom crisp mini stopwatch */
     LV_SYMBOL_LIST,   /* Calendar */
@@ -2945,6 +2958,33 @@ static void launcher_medallion_draw_cb(lv_event_t *e) {
             plot_px_clip(buf, stride, bx, by, clip, (int16_t)(cx + rx[i] + (rx[i] > 0 ? 1 : (rx[i] < 0 ? -1 : 0))),
                          (int16_t)(cy + ry[i] + (ry[i] > 0 ? 1 : (ry[i] < 0 ? -1 : 0))), sun);
         }
+    } else if (app == APPLET_HR) {
+        /* Heart Rate: crisp crimson heart glyph */
+        lv_color_t hc = lv_color_hex(0xFF5252);
+        for (int16_t dy = -5; dy <= 6; dy++) {
+            for (int16_t dx = -6; dx <= 6; dx++) {
+                bool l = ((dx + 3) * (dx + 3) + (dy + 2) * (dy + 2) <= 10);
+                bool r = ((dx - 3) * (dx - 3) + (dy + 2) * (dy + 2) <= 10);
+                bool b = (dy >= -1 && dy <= 6 && abs(dx) <= (6 - dy));
+                if (l || r || b) {
+                    plot_px_clip(buf, stride, bx, by, clip, (int16_t)(cx + dx), (int16_t)(cy + dy), hc);
+                }
+            }
+        }
+    } else if (app == APPLET_SPO2) {
+        /* SpO2: crisp sky-blue water/O2 droplet */
+        lv_color_t dc = lv_color_hex(0x29B6F6);
+        for (int16_t dy = -6; dy <= 6; dy++) {
+            for (int16_t dx = -5; dx <= 5; dx++) {
+                bool bulb = (dy >= 0 && dx * dx + (dy - 1) * (dy - 1) <= 25);
+                bool tip = (dy < 0 && dy >= -6 && abs(dx) <= ((dy + 6) * 4) / 6);
+                if (bulb || tip) {
+                    plot_px_clip(buf, stride, bx, by, clip, (int16_t)(cx + dx), (int16_t)(cy + dy), dc);
+                }
+            }
+        }
+        plot_px_clip(buf, stride, bx, by, clip, (int16_t)(cx - 2), (int16_t)(cy + 2), lv_color_white());
+        plot_px_clip(buf, stride, bx, by, clip, (int16_t)(cx - 2), (int16_t)(cy + 3), lv_color_white());
     } else if (app == APPLET_TIMER) {
         /* Timer: crisp circular stopwatch case + top crown + diagonal sweep hand */
         lv_color_t cy_col = lv_color_hex(0x26C6DA);
@@ -5742,6 +5782,15 @@ static void build_calendar_applet(lv_obj_t *parent) {
     cal_set_view(g_cal_view_mode);
 }
 
+/* MAX30102 HR / SpO2 applet handles (cleared in clear_applet_handles) */
+static lv_obj_t *g_hr_val_lbl = NULL;
+static lv_obj_t *g_hr_sec_lbl = NULL;
+static lv_obj_t *g_hr_status_lbl = NULL;
+static lv_obj_t *g_hr_btn_lbl = NULL;
+static lv_obj_t *g_hr_wave_box = NULL;
+static lv_obj_t *g_spo2_arc = NULL;
+static bool      g_hr_built_present = false;
+
 /* ---------- LAZY APPLET LIFECYCLE ---------- */
 static void clear_applet_handles(void) {
     if (g_tmr_ui_timer) {
@@ -5786,12 +5835,389 @@ static void clear_applet_handles(void) {
     g_photo_redraw_req = false;
     g_note_title_lbl = g_note_body_lbl = g_note_page_lbl = NULL;
     g_note_btn_prev = g_note_btn_next = NULL;
+
+    g_hr_val_lbl = g_hr_sec_lbl = g_hr_status_lbl = g_hr_btn_lbl = NULL;
+    g_hr_wave_box = g_spo2_arc = NULL;
+    g_hr_built_present = false;
+}
+
+/* ============================================================================== */
+/* HEART RATE & SpO2 APPLETS (MAX30102 @ I2C1 0x57, graceful missing-HW fallback) */
+/* ============================================================================== */
+static void hr_retry_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    ws_hr_request_reprobe();
+}
+
+static void hr_toggle_meas_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    ws_hr_request_measure(!ws_hr_is_measure_requested());
+}
+
+static void hr_switch_mode_cb(lv_event_t *e) {
+    applet_id_t target = (applet_id_t)(uintptr_t)lv_event_get_user_data(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    applet_open(target);
+}
+
+static void hr_wave_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx || !draw_ctx->buf || !draw_ctx->clip_area) return;
+
+    int8_t wave[MAX30102_WAVE_LEN];
+    max30102_get_wave(wave);
+
+    int16_t x0 = obj->coords.x1;
+    int16_t y0 = obj->coords.y1;
+    int16_t w = (int16_t)(obj->coords.x2 - obj->coords.x1);
+    int16_t h = (int16_t)(obj->coords.y2 - obj->coords.y1);
+    int16_t mid_y = (int16_t)(y0 + h / 2);
+
+    const lv_area_t *clip = draw_ctx->clip_area;
+    lv_coord_t stride = lv_area_get_width(draw_ctx->buf_area);
+    lv_color_t *buf = (lv_color_t *)draw_ctx->buf;
+    int16_t bx = draw_ctx->buf_area->x1, by = draw_ctx->buf_area->y1;
+
+    /* Baseline grid rule */
+    lv_color_t grid = lv_color_hex(0x2A1A22);
+    for (int16_t x = x0; x <= x0 + w; x += 3) {
+        plot_px_clip(buf, stride, bx, by, clip, x, mid_y, grid);
+    }
+
+    lv_color_t line_col = lv_color_hex(0xFF5252);
+    int16_t prev_x = x0;
+    int16_t prev_y = (int16_t)(mid_y - ((int32_t)wave[0] * (h / 2 - 2)) / 100);
+    for (uint8_t i = 1U; i < MAX30102_WAVE_LEN; i++) {
+        int16_t nx = (int16_t)(x0 + ((int32_t)i * w) / (MAX30102_WAVE_LEN - 1U));
+        int16_t ny = (int16_t)(mid_y - ((int32_t)wave[i] * (h / 2 - 2)) / 100);
+        int16_t dx = nx - prev_x;
+        int16_t dy = ny - prev_y;
+        int16_t steps = (abs(dx) > abs(dy)) ? abs(dx) : abs(dy);
+        if (steps == 0) steps = 1;
+        for (int16_t s = 0; s <= steps; s++) {
+            int16_t px = (int16_t)(prev_x + (dx * s) / steps);
+            int16_t py = (int16_t)(prev_y + (dy * s) / steps);
+            plot_px_clip(buf, stride, bx, by, clip, px, py, line_col);
+            plot_px_clip(buf, stride, bx, by, clip, px, (int16_t)(py + 1), line_col);
+        }
+        prev_x = nx;
+        prev_y = ny;
+    }
+}
+
+static void build_hr_missing_view(lv_obj_t *parent, const char *title_txt, uint32_t accent_hex) {
+    add_applet_backdrop(parent, accent_hex);
+
+    lv_obj_t *hdr = lv_label_create(parent);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(hdr, 2, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(accent_hex), 0);
+    lv_label_set_text(hdr, title_txt);
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 26);
+
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_set_size(card, 186, 108);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, -4);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x0E1626), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x283A57), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 18, 0);
+    lv_obj_set_style_pad_all(card, 10, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *t = lv_label_create(card);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(t, lv_color_white(), 0);
+    lv_label_set_text(t, "MAX30102 Not Found");
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 6);
+
+    lv_obj_t *msg = lv_label_create(card);
+    lv_obj_set_style_text_font(msg, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(msg, lv_color_hex(0x94A3B8), 0);
+    lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(msg, 162);
+    lv_label_set_text(msg, "Wire sensor to:\n3V3, GND, D4, D5");
+    lv_obj_align(msg, LV_ALIGN_CENTER, 0, 12);
+
+    lv_obj_t *retry = lv_btn_create(parent);
+    lv_obj_set_size(retry, 112, 32);
+    lv_obj_align(retry, LV_ALIGN_CENTER, 0, 72);
+    lv_obj_set_style_bg_color(retry, lv_color_hex(0x132238), 0);
+    lv_obj_set_style_border_color(retry, lv_color_hex(accent_hex), 0);
+    lv_obj_set_style_border_width(retry, 1, 0);
+    lv_obj_set_style_radius(retry, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(retry, 0, 0);
+    lv_obj_add_style(retry, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(retry, hr_retry_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *rl = lv_label_create(retry);
+    lv_obj_set_style_text_font(rl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(rl, lv_color_hex(accent_hex), 0);
+    lv_label_set_text(rl, "Retry Scan");
+    lv_obj_center(rl);
+
+    add_applet_close_chevron(parent, accent_hex);
+}
+
+static void build_hr_applet(lv_obj_t *parent) {
+    ws_hr_t hr;
+    ws_get_hr(&hr);
+    g_hr_built_present = hr.present;
+    if (!hr.present) {
+        build_hr_missing_view(parent, "HEART RATE", 0xFF5252);
+        return;
+    }
+
+    add_applet_backdrop(parent, 0xFF5252);
+    ws_hr_request_measure(true);
+
+    lv_obj_t *hdr = lv_label_create(parent);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(hdr, 2, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(0xFF5252), 0);
+    lv_label_set_text(hdr, "HEART RATE");
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 22);
+
+    g_hr_val_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_val_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(g_hr_val_lbl, lv_color_white(), 0);
+    lv_label_set_text(g_hr_val_lbl, "--");
+    lv_obj_align(g_hr_val_lbl, LV_ALIGN_CENTER, -10, -40);
+
+    lv_obj_t *unit = lv_label_create(parent);
+    lv_obj_set_style_text_font(unit, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(unit, lv_color_hex(0xFF8A80), 0);
+    lv_label_set_text(unit, "BPM");
+    lv_obj_align(unit, LV_ALIGN_CENTER, 46, -26);
+
+    g_hr_sec_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_sec_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_sec_lbl, lv_color_hex(0x29B6F6), 0);
+    lv_label_set_text(g_hr_sec_lbl, "SpO2: --%");
+    lv_obj_align(g_hr_sec_lbl, LV_ALIGN_CENTER, 0, -6);
+
+    /* Live PPG Pulse Waveform Canvas */
+    g_hr_wave_box = lv_obj_create(parent);
+    lv_obj_set_size(g_hr_wave_box, 152, 30);
+    lv_obj_align(g_hr_wave_box, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_set_style_bg_color(g_hr_wave_box, lv_color_hex(0x14080C), 0);
+    lv_obj_set_style_bg_opa(g_hr_wave_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(g_hr_wave_box, lv_color_hex(0x4D1E26), 0);
+    lv_obj_set_style_border_width(g_hr_wave_box, 1, 0);
+    lv_obj_set_style_radius(g_hr_wave_box, 6, 0);
+    lv_obj_set_style_pad_all(g_hr_wave_box, 0, 0);
+    lv_obj_clear_flag(g_hr_wave_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_hr_wave_box, hr_wave_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    g_hr_status_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_status_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_status_lbl, lv_color_hex(0x94A3B8), 0);
+    lv_label_set_text(g_hr_status_lbl, "Measuring...");
+    lv_obj_align(g_hr_status_lbl, LV_ALIGN_CENTER, 0, 48);
+
+    lv_obj_t *btn_toggle = lv_btn_create(parent);
+    lv_obj_set_size(btn_toggle, 76, 28);
+    lv_obj_set_pos(btn_toggle, 40, 178);
+    lv_obj_set_style_bg_color(btn_toggle, lv_color_hex(0x36141A), 0);
+    lv_obj_set_style_border_color(btn_toggle, lv_color_hex(0xFF5252), 0);
+    lv_obj_set_style_border_width(btn_toggle, 1, 0);
+    lv_obj_set_style_radius(btn_toggle, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn_toggle, 0, 0);
+    lv_obj_add_style(btn_toggle, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn_toggle, hr_toggle_meas_cb, LV_EVENT_CLICKED, NULL);
+    g_hr_btn_lbl = lv_label_create(btn_toggle);
+    lv_obj_set_style_text_font(g_hr_btn_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_btn_lbl, lv_color_hex(0xFF8A80), 0);
+    lv_label_set_text(g_hr_btn_lbl, "Stop");
+    lv_obj_center(g_hr_btn_lbl);
+
+    lv_obj_t *btn_sw = lv_btn_create(parent);
+    lv_obj_set_size(btn_sw, 76, 28);
+    lv_obj_set_pos(btn_sw, 124, 178);
+    lv_obj_set_style_bg_color(btn_sw, lv_color_hex(0x0F2B3D), 0);
+    lv_obj_set_style_border_color(btn_sw, lv_color_hex(0x29B6F6), 0);
+    lv_obj_set_style_border_width(btn_sw, 1, 0);
+    lv_obj_set_style_radius(btn_sw, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn_sw, 0, 0);
+    lv_obj_add_style(btn_sw, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn_sw, hr_switch_mode_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)APPLET_SPO2);
+    lv_obj_t *sl = lv_label_create(btn_sw);
+    lv_obj_set_style_text_font(sl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(sl, lv_color_hex(0x81D4FA), 0);
+    lv_label_set_text(sl, "SpO2");
+    lv_obj_center(sl);
+
+    add_applet_close_chevron(parent, 0xFF5252);
+    ui_refresh_hr();
+}
+
+static void build_spo2_applet(lv_obj_t *parent) {
+    ws_hr_t hr;
+    ws_get_hr(&hr);
+    g_hr_built_present = hr.present;
+    if (!hr.present) {
+        build_hr_missing_view(parent, "BLOOD OXYGEN", 0x29B6F6);
+        return;
+    }
+
+    add_applet_backdrop(parent, 0x29B6F6);
+    ws_hr_request_measure(true);
+
+    g_spo2_arc = lv_arc_create(parent);
+    lv_obj_set_size(g_spo2_arc, 224, 224);
+    lv_obj_center(g_spo2_arc);
+    lv_arc_set_bg_angles(g_spo2_arc, 135, 45);
+    lv_arc_set_range(g_spo2_arc, 85, 100);
+    lv_arc_set_value(g_spo2_arc, 85);
+    lv_obj_remove_style(g_spo2_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(g_spo2_arc, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_spo2_arc, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(g_spo2_arc, lv_color_hex(0x132638), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(g_spo2_arc, lv_color_hex(0x29B6F6), LV_PART_INDICATOR);
+    lv_obj_clear_flag(g_spo2_arc, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *hdr = lv_label_create(parent);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(hdr, 2, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(0x29B6F6), 0);
+    lv_label_set_text(hdr, "BLOOD OXYGEN");
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 28);
+
+    g_hr_val_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_val_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(g_hr_val_lbl, lv_color_white(), 0);
+    lv_label_set_text(g_hr_val_lbl, "--%");
+    lv_obj_align(g_hr_val_lbl, LV_ALIGN_CENTER, 0, -24);
+
+    lv_obj_t *unit = lv_label_create(parent);
+    lv_obj_set_style_text_font(unit, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(unit, 1, 0);
+    lv_obj_set_style_text_color(unit, lv_color_hex(0x81D4FA), 0);
+    lv_label_set_text(unit, "SpO2");
+    lv_obj_align(unit, LV_ALIGN_CENTER, 0, 8);
+
+    g_hr_sec_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_sec_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_sec_lbl, lv_color_hex(0xFF8A80), 0);
+    lv_label_set_text(g_hr_sec_lbl, "HR: -- BPM");
+    lv_obj_align(g_hr_sec_lbl, LV_ALIGN_CENTER, 0, 28);
+
+    g_hr_status_lbl = lv_label_create(parent);
+    lv_obj_set_style_text_font(g_hr_status_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_status_lbl, lv_color_hex(0x94A3B8), 0);
+    lv_label_set_text(g_hr_status_lbl, "Keep wrist still...");
+    lv_obj_align(g_hr_status_lbl, LV_ALIGN_CENTER, 0, 48);
+
+    lv_obj_t *btn_toggle = lv_btn_create(parent);
+    lv_obj_set_size(btn_toggle, 76, 28);
+    lv_obj_set_pos(btn_toggle, 40, 178);
+    lv_obj_set_style_bg_color(btn_toggle, lv_color_hex(0x0F2B3D), 0);
+    lv_obj_set_style_border_color(btn_toggle, lv_color_hex(0x29B6F6), 0);
+    lv_obj_set_style_border_width(btn_toggle, 1, 0);
+    lv_obj_set_style_radius(btn_toggle, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn_toggle, 0, 0);
+    lv_obj_add_style(btn_toggle, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn_toggle, hr_toggle_meas_cb, LV_EVENT_CLICKED, NULL);
+    g_hr_btn_lbl = lv_label_create(btn_toggle);
+    lv_obj_set_style_text_font(g_hr_btn_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_btn_lbl, lv_color_hex(0x81D4FA), 0);
+    lv_label_set_text(g_hr_btn_lbl, "Stop");
+    lv_obj_center(g_hr_btn_lbl);
+
+    lv_obj_t *btn_sw = lv_btn_create(parent);
+    lv_obj_set_size(btn_sw, 76, 28);
+    lv_obj_set_pos(btn_sw, 124, 178);
+    lv_obj_set_style_bg_color(btn_sw, lv_color_hex(0x36141A), 0);
+    lv_obj_set_style_border_color(btn_sw, lv_color_hex(0xFF5252), 0);
+    lv_obj_set_style_border_width(btn_sw, 1, 0);
+    lv_obj_set_style_radius(btn_sw, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn_sw, 0, 0);
+    lv_obj_add_style(btn_sw, &style_btn_pressed, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn_sw, hr_switch_mode_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)APPLET_HR);
+    lv_obj_t *sl = lv_label_create(btn_sw);
+    lv_obj_set_style_text_font(sl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(sl, lv_color_hex(0xFF8A80), 0);
+    lv_label_set_text(sl, "HR");
+    lv_obj_center(sl);
+
+    add_applet_close_chevron(parent, 0x29B6F6);
+    ui_refresh_hr();
+}
+
+void ui_refresh_hr(void) {
+    ws_hr_t hr;
+    ws_get_hr(&hr);
+    wf_update_hr(&hr);
+    ui_refresh_launcher_subs();
+
+    if (g_active_applet != APPLET_HR && g_active_applet != APPLET_SPO2) {
+        return;
+    }
+    if (hr.present != g_hr_built_present) {
+        applet_open(g_active_applet);
+        return;
+    }
+    if (!hr.present || !g_hr_val_lbl) {
+        return;
+    }
+
+    char buf[32];
+    if (g_active_applet == APPLET_HR) {
+        if (hr.bpm > 0U) snprintf(buf, sizeof(buf), "%u", (unsigned)hr.bpm);
+        else snprintf(buf, sizeof(buf), "--");
+        lv_label_set_text(g_hr_val_lbl, buf);
+        if (g_hr_sec_lbl) {
+            if (hr.spo2 > 0U) snprintf(buf, sizeof(buf), "SpO2: %u%%", (unsigned)hr.spo2);
+            else snprintf(buf, sizeof(buf), "SpO2: --%%");
+            lv_label_set_text(g_hr_sec_lbl, buf);
+        }
+        if (g_hr_wave_box) {
+            lv_obj_invalidate(g_hr_wave_box);
+        }
+    } else {
+        if (hr.spo2 > 0U) snprintf(buf, sizeof(buf), "%u%%", (unsigned)hr.spo2);
+        else snprintf(buf, sizeof(buf), "--%%");
+        lv_label_set_text(g_hr_val_lbl, buf);
+        if (g_spo2_arc) {
+            int32_t av = (hr.spo2 >= 85U) ? (int32_t)hr.spo2 : 85;
+            if (av > 100) av = 100;
+            lv_arc_set_value(g_spo2_arc, av);
+        }
+        if (g_hr_sec_lbl) {
+            if (hr.bpm > 0U) snprintf(buf, sizeof(buf), "HR: %u BPM", (unsigned)hr.bpm);
+            else snprintf(buf, sizeof(buf), "HR: -- BPM");
+            lv_label_set_text(g_hr_sec_lbl, buf);
+        }
+    }
+
+    if (g_hr_status_lbl) {
+        if (!hr.measuring) {
+            lv_label_set_text(g_hr_status_lbl, "Paused");
+        } else if (!hr.contact) {
+            lv_label_set_text(g_hr_status_lbl, "Place snugly on wrist");
+        } else if (g_active_applet == APPLET_SPO2 && hr.spo2 >= 95U) {
+            lv_label_set_text(g_hr_status_lbl, "Normal");
+        } else if (g_active_applet == APPLET_HR) {
+            lv_label_set_text(g_hr_status_lbl, "Measuring...");
+        } else {
+            lv_label_set_text(g_hr_status_lbl, "Keep wrist still...");
+        }
+    }
+    if (g_hr_btn_lbl) {
+        lv_label_set_text(g_hr_btn_lbl, ws_hr_is_measure_requested() ? "Stop" : "Start");
+    }
 }
 
 static void applet_close(void) {
     if (g_active_applet == APPLET_FIND_PHONE && g_find_ringing) {
         g_find_ringing = false;
         gadgetbridge_tx_find_phone(false);
+    }
+    if (g_active_applet == APPLET_HR || g_active_applet == APPLET_SPO2) {
+        ws_hr_request_measure(false);
     }
     clear_applet_handles();
     g_active_applet = APPLET_NONE;
@@ -5833,6 +6259,8 @@ static void applet_open(applet_id_t id) {
 
     switch (id) {
     case APPLET_WEATHER:    build_weather_applet(g_applet_screen);    break;
+    case APPLET_HR:         build_hr_applet(g_applet_screen);         break;
+    case APPLET_SPO2:       build_spo2_applet(g_applet_screen);       break;
     case APPLET_ALARMS:     build_alarms_applet(g_applet_screen);     break;
     case APPLET_TIMER:      build_timer_applet(g_applet_screen);      break;
     case APPLET_CALENDAR:   build_calendar_applet(g_applet_screen);   break;
@@ -5984,70 +6412,94 @@ static void ui_refresh_launcher_subs(void) {
         }
     }
 
-    /* 1: Alarms subtitle */
+    /* 1: Heart Rate & 2: SpO2 subtitles */
+    ws_hr_t hr_sub;
+    ws_get_hr(&hr_sub);
     if (g_app_subs[1]) {
-        alarms_format_summary(buf, sizeof(buf), ws_get_time_format_12h());
-        lv_label_set_text(g_app_subs[1], buf);
-    }
-
-    /* 2: Timer subtitle */
-    if (g_app_subs[2]) {
-        if (g_cd_running) {
-            uint32_t rem_s = (uint32_t)((ui_timer_remaining_ms() + 999LL) / 1000LL);
-            snprintf(buf, sizeof(buf), "Timer %02u:%02u", rem_s / 60U, rem_s % 60U);
-            lv_label_set_text(g_app_subs[2], buf);
-        } else if (g_sw_running) {
-            lv_label_set_text(g_app_subs[2], "Stopwatch running");
+        if (!hr_sub.present) {
+            lv_label_set_text(g_app_subs[1], "No sensor");
+        } else if (hr_sub.bpm > 0U) {
+            snprintf(buf, sizeof(buf), "%u BPM", (unsigned)hr_sub.bpm);
+            lv_label_set_text(g_app_subs[1], buf);
         } else {
-            lv_label_set_text(g_app_subs[2], "Stopwatch & Timer");
+            lv_label_set_text(g_app_subs[1], "Tap to measure");
+        }
+    }
+    if (g_app_subs[2]) {
+        if (!hr_sub.present) {
+            lv_label_set_text(g_app_subs[2], "No sensor");
+        } else if (hr_sub.spo2 > 0U) {
+            snprintf(buf, sizeof(buf), "%u%% SpO2", (unsigned)hr_sub.spo2);
+            lv_label_set_text(g_app_subs[2], buf);
+        } else {
+            lv_label_set_text(g_app_subs[2], "Tap to measure");
         }
     }
 
-    /* 3: Calendar subtitle */
+    /* 3: Alarms subtitle */
     if (g_app_subs[3]) {
+        alarms_format_summary(buf, sizeof(buf), ws_get_time_format_12h());
+        lv_label_set_text(g_app_subs[3], buf);
+    }
+
+    /* 4: Timer subtitle */
+    if (g_app_subs[4]) {
+        if (g_cd_running) {
+            uint32_t rem_s = (uint32_t)((ui_timer_remaining_ms() + 999LL) / 1000LL);
+            snprintf(buf, sizeof(buf), "Timer %02u:%02u", rem_s / 60U, rem_s % 60U);
+            lv_label_set_text(g_app_subs[4], buf);
+        } else if (g_sw_running) {
+            lv_label_set_text(g_app_subs[4], "Stopwatch running");
+        } else {
+            lv_label_set_text(g_app_subs[4], "Stopwatch & Timer");
+        }
+    }
+
+    /* 5: Calendar subtitle */
+    if (g_app_subs[5]) {
         uint8_t cc = ws_cal_count();
         if (cc > 0U) {
             ws_cal_event_t ev;
             if (ws_cal_get_at(0, &ev) && ev.title[0]) {
                 snprintf(buf, sizeof(buf), "(%u) %.14s", (unsigned)cc, ev.title);
-                lv_label_set_text(g_app_subs[3], buf);
+                lv_label_set_text(g_app_subs[5], buf);
             } else {
                 snprintf(buf, sizeof(buf), "%u upcoming", (unsigned)cc);
-                lv_label_set_text(g_app_subs[3], buf);
+                lv_label_set_text(g_app_subs[5], buf);
             }
         } else {
-            lv_label_set_text(g_app_subs[3], "Tap to sync");
+            lv_label_set_text(g_app_subs[5], "Tap to sync");
         }
     }
 
-    /* 4: Media subtitle */
-    if (g_app_subs[4]) {
+    /* 6: Media subtitle */
+    if (g_app_subs[6]) {
         ws_media_t m;
         ws_get_media(&m);
         if (m.valid && m.artist[0]) {
             snprintf(buf, sizeof(buf), "%s | %.14s", m.playing ? "Play" : "Pause", m.artist);
-            lv_label_set_text(g_app_subs[4], buf);
+            lv_label_set_text(g_app_subs[6], buf);
         } else {
-            lv_label_set_text(g_app_subs[4], m.playing ? "Playing" : "Paused");
+            lv_label_set_text(g_app_subs[6], m.playing ? "Playing" : "Paused");
         }
     }
 
-    /* 5: Find Phone subtitle */
-    if (g_app_subs[5]) {
-        lv_label_set_text(g_app_subs[5], g_find_ringing ? "Ringing..." : "Tap to ring");
-    }
-
-    /* 6: Faces & Style subtitle */
-    if (g_app_subs[6]) {
-        lv_label_set_text(g_app_subs[6], wf_get_face_name(wf_get_face()));
-    }
-
-    /* 7: Slot & SD subtitle */
+    /* 7: Find Phone subtitle */
     if (g_app_subs[7]) {
+        lv_label_set_text(g_app_subs[7], g_find_ringing ? "Ringing..." : "Tap to ring");
+    }
+
+    /* 8: Faces & Style subtitle */
+    if (g_app_subs[8]) {
+        lv_label_set_text(g_app_subs[8], wf_get_face_name(wf_get_face()));
+    }
+
+    /* 9: Slot & SD subtitle */
+    if (g_app_subs[9]) {
         if (slot_mode_get_active() == SLOT_MODE_USONIC_SD) {
             static const char *const am_sub[3] = { "uSonic | Both", "uSonic | Vibe", "uSonic | Mute" };
             uint8_t am = ws_get_alert_mode();
-            lv_label_set_text(g_app_subs[7], am_sub[(am < 3U) ? am : 0U]);
+            lv_label_set_text(g_app_subs[9], am_sub[(am < 3U) ? am : 0U]);
         } else {
             uint32_t mb = 0;
             if (slot_mode_is_sd_ready(&mb)) {
@@ -6056,20 +6508,20 @@ static void ui_refresh_launcher_subs(void) {
                 } else {
                     snprintf(buf, sizeof(buf), "SD %u MB", mb);
                 }
-                lv_label_set_text(g_app_subs[7], buf);
+                lv_label_set_text(g_app_subs[9], buf);
             } else {
-                lv_label_set_text(g_app_subs[7], "SD: No Card");
+                lv_label_set_text(g_app_subs[9], "SD: No Card");
             }
         }
     }
 
-    /* 8: Photos & 9: Notes subtitles (RAM-only check so launcher swipe stays zero-lag) */
+    /* 10: Photos & 11: Notes subtitles (RAM-only check so launcher swipe stays zero-lag) */
     bool sd_ok = (slot_mode_get_active() == SLOT_MODE_SD_CARD && slot_mode_is_sd_ready(NULL));
-    if (g_app_subs[8]) {
-        lv_label_set_text(g_app_subs[8], sd_ok ? "SD Photo Album" : "Needs SD Mode");
+    if (g_app_subs[10]) {
+        lv_label_set_text(g_app_subs[10], sd_ok ? "SD Photo Album" : "Needs SD Mode");
     }
-    if (g_app_subs[9]) {
-        lv_label_set_text(g_app_subs[9], sd_ok ? "Pocket Cards" : "Needs SD Mode");
+    if (g_app_subs[11]) {
+        lv_label_set_text(g_app_subs[11], sd_ok ? "Pocket Cards" : "Needs SD Mode");
     }
 }
 
@@ -6201,6 +6653,9 @@ static void on_wf_comp_clicked(wf_comp_id_t comp) {
         usonic_play_pattern(USONIC_PAT_CLICK);
         set_left_subview(true);
         ui_navigate_to(tile_left);
+        break;
+    case WF_COMP_HR:
+        applet_open(APPLET_HR);
         break;
     default:
         break;
@@ -7102,4 +7557,157 @@ static void imu_cal_modal_open(void) {
 
     g_cal_phase = CAL_IDLE;
     imu_cal_sync_ui();
+}
+
+/* ============================================================================== */
+/* BLE OTA Transition & Post-Update Confirmation Bookend Modals                   */
+/* ============================================================================== */
+static lv_obj_t *g_ota_modal = NULL;
+static lv_obj_t *g_ota_done_modal = NULL;
+static lv_timer_t *g_ota_done_tmr = NULL;
+
+static void ota_done_close(void) {
+    if (g_ota_done_tmr) {
+        lv_timer_del(g_ota_done_tmr);
+        g_ota_done_tmr = NULL;
+    }
+    if (g_ota_done_modal) {
+        lv_obj_del(g_ota_done_modal);
+        g_ota_done_modal = NULL;
+    }
+}
+
+static void ota_done_tmr_cb(lv_timer_t *t) {
+    ARG_UNUSED(t);
+    g_ota_done_tmr = NULL; /* 1-shot timer auto-deletes after callback */
+    if (g_ota_done_modal) {
+        lv_obj_del(g_ota_done_modal);
+        g_ota_done_modal = NULL;
+    }
+}
+
+static void ota_done_tap_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    ota_done_close();
+}
+
+void ui_show_ota_entering(void) {
+    ota_done_close();
+    if (g_ota_modal) {
+        lv_obj_del(g_ota_modal);
+        g_ota_modal = NULL;
+    }
+
+    g_ota_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(g_ota_modal, 240, 240);
+    lv_obj_set_pos(g_ota_modal, 0, 0);
+    lv_obj_set_style_bg_color(g_ota_modal, lv_color_hex(0x050A14), 0);
+    lv_obj_set_style_bg_opa(g_ota_modal, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(g_ota_modal, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_width(g_ota_modal, 3, 0);
+    lv_obj_set_style_radius(g_ota_modal, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_ota_modal, 0, 0);
+    lv_obj_clear_flag(g_ota_modal, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *icon = lv_label_create(g_ota_modal);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(0x00E5FF), 0);
+    lv_label_set_text(icon, LV_SYMBOL_DOWNLOAD);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -52);
+
+    lv_obj_t *kicker = lv_label_create(g_ota_modal);
+    lv_obj_set_style_text_font(kicker, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(kicker, 2, 0);
+    lv_obj_set_style_text_color(kicker, lv_color_hex(0x00E5FF), 0);
+    lv_label_set_text(kicker, "BLE UPDATE");
+    lv_obj_align(kicker, LV_ALIGN_CENTER, 0, -18);
+
+    lv_obj_t *title = lv_label_create(g_ota_modal);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_white(), 0);
+    lv_label_set_text(title, "ENTERING DFU");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, 6);
+
+    lv_obj_t *sub = lv_label_create(g_ota_modal);
+    lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
+    lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(sub, 184);
+    lv_label_set_text(sub, "Screen blanks during flash.\nKeep phone nearby.");
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 40);
+
+    lv_obj_t *pill = lv_obj_create(g_ota_modal);
+    lv_obj_set_size(pill, 72, 22);
+    lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(0x0B1A2E), 0);
+    lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(pill, lv_color_hex(0x00E5FF), 0);
+    lv_obj_set_style_border_width(pill, 1, 0);
+    lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(pill, 0, 0);
+    lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *ver = lv_label_create(pill);
+    lv_obj_set_style_text_font(ver, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(ver, lv_color_hex(0x80D8FF), 0);
+    lv_label_set_text(ver, "v" XW_FW_VERSION);
+    lv_obj_center(ver);
+}
+
+void ui_show_update_complete(const char *ver) {
+    if (g_ota_modal) {
+        lv_obj_del(g_ota_modal);
+        g_ota_modal = NULL;
+    }
+    ota_done_close();
+
+    g_ota_done_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(g_ota_done_modal, 240, 240);
+    lv_obj_set_pos(g_ota_done_modal, 0, 0);
+    lv_obj_set_style_bg_color(g_ota_done_modal, lv_color_hex(0x05100C), 0);
+    lv_obj_set_style_bg_opa(g_ota_done_modal, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(g_ota_done_modal, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_border_width(g_ota_done_modal, 3, 0);
+    lv_obj_set_style_radius(g_ota_done_modal, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_ota_done_modal, 0, 0);
+    lv_obj_clear_flag(g_ota_done_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(g_ota_done_modal, ota_done_tap_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *icon = lv_label_create(g_ota_done_modal);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(icon, lv_color_hex(0x00E676), 0);
+    lv_label_set_text(icon, LV_SYMBOL_OK);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -56);
+
+    lv_obj_t *kicker = lv_label_create(g_ota_done_modal);
+    lv_obj_set_style_text_font(kicker, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(kicker, 2, 0);
+    lv_obj_set_style_text_color(kicker, lv_color_hex(0x00E676), 0);
+    lv_label_set_text(kicker, "UPDATE COMPLETE");
+    lv_obj_align(kicker, LV_ALIGN_CENTER, 0, -20);
+
+    char vbuf[24];
+    snprintf(vbuf, sizeof(vbuf), "v%s", (ver && ver[0]) ? ver : XW_FW_VERSION);
+    lv_obj_t *vlbl = lv_label_create(g_ota_done_modal);
+    lv_obj_set_style_text_font(vlbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(vlbl, lv_color_white(), 0);
+    lv_label_set_text(vlbl, vbuf);
+    lv_obj_align(vlbl, LV_ALIGN_CENTER, 0, 12);
+
+    lv_obj_t *sub = lv_label_create(g_ota_done_modal);
+    lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(0x94A3B8), 0);
+    lv_label_set_text(sub, "Ready to use");
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, 44);
+
+    lv_obj_t *tap = lv_label_create(g_ota_done_modal);
+    lv_obj_set_style_text_font(tap, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(tap, lv_color_hex(0x5E728A), 0);
+    lv_label_set_text(tap, "Tap to dismiss");
+    lv_obj_align(tap, LV_ALIGN_BOTTOM_MID, 0, -22);
+
+    g_ota_done_tmr = lv_timer_create(ota_done_tmr_cb, 4000, NULL);
+    if (g_ota_done_tmr) {
+        lv_timer_set_repeat_count(g_ota_done_tmr, 1);
+    }
 }

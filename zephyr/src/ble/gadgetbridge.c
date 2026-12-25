@@ -411,18 +411,22 @@ static void handle_gb_json(const char *json) {
     } else if (strcmp(type, "xw_diag_get") == 0) {
         watch_state_t s;
         ws_power_diag_t d;
-        char buf[248];
+        ws_hr_t hr;
+        char buf[280];
         ws_get(&s);
         ws_get_power_diag(&d);
+        ws_get_hr(&hr);
         int len = snprintf(buf, sizeof(buf),
                            "{\"t\":\"xw_diag\",\"ver\":\"%s\",\"mv\":%u,\"bat\":%u,\"chg\":%d,\"stp\":%u,"
                            "\"imu_ok\":%d,\"slp_mv\":%u,\"slp_last\":%u,\"slp_tot\":%u,"
-                           "\"wk_t\":%u,\"wk_i\":%u,\"wk_b\":%u,\"imu_flt\":%u} \n",
+                           "\"wk_t\":%u,\"wk_i\":%u,\"wk_b\":%u,\"imu_flt\":%u,"
+                           "\"hr_ok\":%d,\"bpm\":%u,\"spo2\":%u} \n",
                            XW_FW_VERSION, s.batt_mv, s.batt_pct, s.charging ? 1 : 0, (unsigned)s.steps,
                            s.imu_ok ? 1 : 0, d.sleep_enter_mv, (unsigned)d.last_sleep_sec,
                            (unsigned)d.total_sleep_sec, (unsigned)d.wakes_touch,
                            (unsigned)d.wakes_imu, (unsigned)d.wakes_ble,
-                           (unsigned)d.imu_filtered);
+                           (unsigned)d.imu_filtered,
+                           hr.present ? 1 : 0, (unsigned)hr.bpm, (unsigned)hr.spo2);
         if (len > 0) {
             (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
         }
@@ -430,6 +434,8 @@ static void handle_gb_json(const char *json) {
         const char *ack = "{\"t\":\"xw_ota_ack\"} \n";
         (void)ble_nus_send((const uint8_t *)ack, strlen(ack));
         LOG_INF("[OTA] Remote BLE DFU requested -> rebooting into AdaDFU (0xA8)");
+        ws_set_ota_entering(true);
+        ws_activity_tagged("ble_ota");
         slot_mode_enter_ota_dfu();
     } else {
         LOG_DBG("Unhandled GB message type '%s'", type);
@@ -522,6 +528,17 @@ int gadgetbridge_tx_activity(uint32_t step_delta) {
     char buf[64];
     int len = snprintf(buf, sizeof(buf),
                        "{\"t\":\"act\",\"stp\":%u,\"hrm\":0,\"rt\":0} \n", step_delta);
+    if (len <= 0) {
+        return -EINVAL;
+    }
+    return ble_nus_send((const uint8_t *)buf, (size_t)len);
+}
+
+int gadgetbridge_tx_hr(uint8_t bpm, uint8_t spo2) {
+    char buf[80];
+    int len = snprintf(buf, sizeof(buf),
+                       "{\"t\":\"act\",\"stp\":0,\"hrm\":%u,\"spo2\":%u,\"rt\":1} \n",
+                       (unsigned)bpm, (unsigned)spo2);
     if (len <= 0) {
         return -EINVAL;
     }

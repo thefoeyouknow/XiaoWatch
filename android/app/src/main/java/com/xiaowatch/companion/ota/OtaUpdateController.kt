@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,6 +38,8 @@ enum class OtaStage {
     REBOOTING_DFU,
     SCANNING_DFU,
     FLASHING,
+    VALIDATING,
+    RECONNECTING,
     COMPLETE,
     ERROR
 }
@@ -47,10 +50,24 @@ data class OtaUiState(
     val latestRelease: GithubReleaseInfo? = null,
     val downloadPct: Int = 0,
     val flashPct: Int = 0,
+    val speedKbps: Float = 0f,
+    val targetVersion: String = "",
+    val confirmedVersion: String = "",
+    val overlayVisible: Boolean = false,
     val statusMessage: String = "",
     val errorMessage: String = "",
     val checkedAtMs: Long = 0L
-)
+) {
+    val isActive: Boolean
+        get() = stage in setOf(
+            OtaStage.DOWNLOADING,
+            OtaStage.REBOOTING_DFU,
+            OtaStage.SCANNING_DFU,
+            OtaStage.FLASHING,
+            OtaStage.VALIDATING,
+            OtaStage.RECONNECTING
+        )
+}
 
 /**
  * Orchestrates GitHub release diff-checks and user-confirmed BLE OTA pushes via Nordic DFU.
@@ -95,30 +112,73 @@ class OtaUpdateController(
                 it.copy(
                     stage = OtaStage.FLASHING,
                     flashPct = percent.coerceIn(0, 100),
-                    statusMessage = String.format(Locale.US, "Uploading %d%% (%.1f kB/s)", percent, avgSpeed)
+                    speedKbps = avgSpeed,
+                    statusMessage = String.format(Locale.US, "Uploading %d%% • %.1f kB/s", percent, avgSpeed)
                 )
             }
         }
 
         override fun onFirmwareValidating(deviceAddress: String) {
-            _state.update { it.copy(statusMessage = "Validating firmware image…") }
+            _state.update {
+                it.copy(
+                    stage = OtaStage.VALIDATING,
+                    flashPct = 100,
+                    statusMessage = "Watch is verifying & writing firmware…"
+                )
+            }
+        }
+
+        override fun onDeviceDisconnecting(deviceAddress: String) {
+            _state.update { st ->
+                if (st.stage == OtaStage.FLASHING || st.stage == OtaStage.VALIDATING) {
+                    st.copy(
+                        stage = OtaStage.VALIDATING,
+                        flashPct = 100,
+                        statusMessage = "Finalizing installation on watch…"
+                    )
+                } else {
+                    st
+                }
+            }
         }
 
         override fun onDfuCompleted(deviceAddress: String) {
             dfuController = null
             _state.update {
                 it.copy(
-                    stage = OtaStage.COMPLETE,
+                    stage = OtaStage.RECONNECTING,
                     flashPct = 100,
-                    installedVersion = it.latestRelease?.version ?: it.installedVersion,
-                    statusMessage = "Update complete! Reconnecting to watch…",
+                    statusMessage = "Watch is rebooting into new firmware… Waiting for BLE reconnect…",
                     errorMessage = ""
                 )
             }
-            if (savedWatchMac.isNotBlank()) {
-                scope.launch {
-                    delay(2_500L)
+            scope.launch {
+                delay(2_500L)
+                if (savedWatchMac.isNotBlank()) {
                     ble.connect(savedWatchMac, savedWatchName, enableAutoReconnect = true)
+                }
+                val reconnected = withTimeoutOrNull(25_000L) {
+                    ble.liveState.first { it.isConnected && it.xwVersion.isNotBlank() }
+                }
+                if (reconnected != null) {
+                    _state.update {
+                        it.copy(
+                            stage = OtaStage.COMPLETE,
+                            confirmedVersion = reconnected.xwVersion,
+                            installedVersion = reconnected.xwVersion,
+                            statusMessage = "XiaoWatch is now running v${reconnected.xwVersion}!",
+                            errorMessage = ""
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            stage = OtaStage.COMPLETE,
+                            installedVersion = it.targetVersion.ifBlank { it.installedVersion },
+                            statusMessage = "Upload finished! Watch is still restarting — verify version on Dashboard once reconnected.",
+                            errorMessage = ""
+                        )
+                    }
                 }
             }
         }
@@ -128,6 +188,7 @@ class OtaUpdateController(
             _state.update {
                 it.copy(
                     stage = OtaStage.ERROR,
+                    overlayVisible = true,
                     statusMessage = "",
                     errorMessage = "OTA update aborted."
                 )
@@ -140,6 +201,7 @@ class OtaUpdateController(
             _state.update {
                 it.copy(
                     stage = OtaStage.ERROR,
+                    overlayVisible = true,
                     statusMessage = "",
                     errorMessage = message?.ifBlank { "DFU error ($error)" } ?: "DFU error ($error)"
                 )
@@ -222,6 +284,10 @@ class OtaUpdateController(
                     stage = OtaStage.DOWNLOADING,
                     downloadPct = 0,
                     flashPct = 0,
+                    speedKbps = 0f,
+                    targetVersion = release.version,
+                    confirmedVersion = "",
+                    overlayVisible = true,
                     statusMessage = "Downloading ${release.otaZipName}…",
                     errorMessage = ""
                 )
@@ -235,6 +301,7 @@ class OtaUpdateController(
                 _state.update {
                     it.copy(
                         stage = OtaStage.ERROR,
+                        overlayVisible = true,
                         statusMessage = "",
                         errorMessage = err.message ?: "Download failed"
                     )
@@ -246,7 +313,7 @@ class OtaUpdateController(
                 it.copy(stage = OtaStage.REBOOTING_DFU, statusMessage = "Rebooting watch into BLE DFU mode…")
             }
             ble.sendLine(WatchProtocol.buildEnterOta())
-            delay(400L)
+            delay(700L)
             ble.disconnect(clearReconnect = true)
             delay(1_500L)
 
@@ -287,7 +354,7 @@ class OtaUpdateController(
             .setDeviceName(dfuName.ifBlank { "AdaDFU" })
             .setKeepBond(false)
             .setPacketsReceiptNotificationsEnabled(true)
-            .setPacketsReceiptNotificationsValue(12)
+            .setPacketsReceiptNotificationsValue(8)
             .setForeground(true)
             .setZip(zipUri)
             .start(context, XiaoWatchDfuService::class.java)
@@ -297,9 +364,23 @@ class OtaUpdateController(
         runCatching { dfuController?.abort() }
         dfuController = null
         _state.update {
-            it.copy(stage = OtaStage.IDLE, statusMessage = "", errorMessage = "OTA cancelled")
+            it.copy(stage = OtaStage.IDLE, overlayVisible = false, statusMessage = "", errorMessage = "OTA cancelled")
         }
         restoreReconnect()
+    }
+
+    fun dismissOverlay() {
+        _state.update { st ->
+            if (st.stage == OtaStage.COMPLETE) {
+                st.copy(overlayVisible = false, stage = OtaStage.UP_TO_DATE)
+            } else {
+                st.copy(overlayVisible = false)
+            }
+        }
+    }
+
+    fun showOverlay() {
+        _state.update { it.copy(overlayVisible = true) }
     }
 
     private fun restoreReconnect() {

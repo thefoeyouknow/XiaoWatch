@@ -247,12 +247,7 @@ fun DashboardScreen(
         }
 
         // Prominent Firmware Update Card (shown when GitHub has a newer release or OTA is active)
-        if (otaState.stage == OtaStage.UPDATE_AVAILABLE ||
-            otaState.stage == OtaStage.DOWNLOADING ||
-            otaState.stage == OtaStage.REBOOTING_DFU ||
-            otaState.stage == OtaStage.SCANNING_DFU ||
-            otaState.stage == OtaStage.FLASHING
-        ) {
+        if (otaState.stage == OtaStage.UPDATE_AVAILABLE || otaState.isActive) {
             val rel = otaState.latestRelease
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -291,13 +286,29 @@ fun DashboardScreen(
                             }
                         }
                     } else {
-                        val pct = if (otaState.stage == OtaStage.DOWNLOADING) otaState.downloadPct else otaState.flashPct
-                        LinearProgressIndicator(
-                            progress = { (pct / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(7.dp),
-                            color = XiaoColors.Cyan,
-                            trackColor = XiaoColors.SurfaceElevated
-                        )
+                        if (otaState.stage == OtaStage.DOWNLOADING || otaState.stage == OtaStage.FLASHING) {
+                            val pct = if (otaState.stage == OtaStage.DOWNLOADING) otaState.downloadPct else otaState.flashPct
+                            LinearProgressIndicator(
+                                progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(7.dp),
+                                color = XiaoColors.Cyan,
+                                trackColor = XiaoColors.SurfaceElevated
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(7.dp),
+                                color = XiaoColors.Cyan,
+                                trackColor = XiaoColors.SurfaceElevated
+                            )
+                        }
+                        if (!otaState.overlayVisible && otaState.isActive) {
+                            OutlinedButton(
+                                onClick = { vm.showOtaOverlay() },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("View Progress")
+                            }
+                        }
                     }
                 }
             }

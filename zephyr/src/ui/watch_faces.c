@@ -60,6 +60,7 @@ static bool g_ble_conn = false;
 static ws_weather_t g_wx;
 static bool g_wx_metric = false;
 static ws_media_t g_media;
+static ws_hr_t g_hr;
 static wf_comp_cb_t g_on_comp = NULL;
 static uint8_t g_applied_theme = 0;
 static int8_t g_applied_dual_tz = 0;
@@ -102,6 +103,9 @@ static bool g_wf_sliding = false;
 static lv_obj_t *g_dual_tz_lbl = NULL;    /* Travel / Dual-Time secondary clock */
 static lv_obj_t *g_media_pill = NULL;     /* Bottom "Now Playing" quick-jump pill */
 static lv_obj_t *g_media_lbl = NULL;
+static lv_obj_t *g_hr_cont = NULL;        /* Tappable HR telemetry (hidden if no MAX30102) */
+static lv_obj_t *g_hr_lbl = NULL;
+static bool      g_hr_show_unit = false;
 
 static void comp_click_cb(lv_event_t *e) {
     wf_comp_id_t comp = (wf_comp_id_t)(uintptr_t)lv_event_get_user_data(e);
@@ -837,6 +841,59 @@ static void build_tappable_battery(lv_obj_t *parent, lv_coord_t x_ofs, lv_coord_
     refresh_battery_widgets();
 }
 
+static void hr_heart_draw_cb(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_draw_ctx_t *draw_ctx = lv_event_get_draw_ctx(e);
+    if (!obj || !draw_ctx) return;
+    int16_t cx = (int16_t)((obj->coords.x1 + obj->coords.x2) / 2);
+    int16_t cy = (int16_t)((obj->coords.y1 + obj->coords.y2) / 2);
+    lv_color_t hc = g_applied_night_red ? lv_color_hex(0xFF3333) : lv_color_hex(0xFF5252);
+    draw_circle_dot(draw_ctx, (int16_t)(cx - 2), (int16_t)(cy - 2), 2, hc, LV_OPA_COVER, 0, hc);
+    draw_circle_dot(draw_ctx, (int16_t)(cx + 2), (int16_t)(cy - 2), 2, hc, LV_OPA_COVER, 0, hc);
+    lv_point_t tri[3] = {
+        { (lv_coord_t)(cx - 4), (lv_coord_t)(cy - 1) },
+        { (lv_coord_t)(cx + 4), (lv_coord_t)(cy - 1) },
+        { (lv_coord_t)cx,       (lv_coord_t)(cy + 4) },
+    };
+    draw_filled_poly(draw_ctx, tri, 3, hc, LV_OPA_COVER);
+}
+
+static void build_tappable_hr(lv_obj_t *parent, lv_coord_t dx, lv_coord_t dy, bool show_unit) {
+    g_hr_show_unit = show_unit;
+    g_hr_cont = lv_obj_create(parent);
+    lv_obj_set_size(g_hr_cont, LV_SIZE_CONTENT, 16);
+    lv_obj_set_style_bg_opa(g_hr_cont, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(g_hr_cont, 0, 0);
+    lv_obj_set_style_pad_all(g_hr_cont, 0, 0);
+    lv_obj_set_style_pad_column(g_hr_cont, 3, 0);
+    lv_obj_set_flex_flow(g_hr_cont, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g_hr_cont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_align(g_hr_cont, LV_ALIGN_CENTER, dx, dy);
+    lv_obj_clear_flag(g_hr_cont, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_hr_cont, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(g_hr_cont, 10);
+    lv_obj_add_event_cb(g_hr_cont, comp_click_cb, LV_EVENT_SHORT_CLICKED,
+                        (void *)(uintptr_t)WF_COMP_HR);
+
+    lv_obj_t *heart = lv_obj_create(g_hr_cont);
+    lv_obj_set_size(heart, 10, 10);
+    lv_obj_set_style_bg_opa(heart, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(heart, 0, 0);
+    lv_obj_set_style_pad_all(heart, 0, 0);
+    lv_obj_clear_flag(heart, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(heart, hr_heart_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    g_hr_lbl = lv_label_create(g_hr_cont);
+    lv_obj_set_style_text_font(g_hr_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(g_hr_lbl, g_applied_night_red ? lv_color_hex(0xFF4040) : lv_color_hex(0xFF8A80), 0);
+    lv_label_set_text(g_hr_lbl, "--");
+    lv_obj_clear_flag(g_hr_lbl, LV_OBJ_FLAG_CLICKABLE);
+
+    if (!g_hr.present) {
+        lv_obj_add_flag(g_hr_cont, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void build_shared_overlays(lv_obj_t *parent, lv_coord_t dual_tz_y) {
     /* Optional Travel / Dual-Time readout (hidden when dual_tz_offset_h == 0) */
     g_dual_tz_lbl = lv_label_create(parent);
@@ -1327,6 +1384,7 @@ static void build_face_pilot(lv_obj_t *parent) {
 
     /* Tappable Battery Gauge inside Recessed 6 o'clock Subdial Well */
     build_tappable_battery(parent, 0, 60, &lv_font_montserrat_14);
+    build_tappable_hr(parent, -56, 19, false);
     build_shared_overlays(parent, 38);
 
     /* Top transparent vector hands layer (non-clickable so taps pass through to battery!) */
@@ -1534,6 +1592,14 @@ static void build_face_digital(lv_obj_t *parent) {
     lv_obj_center(g_d_ble_lbl);
 
     build_shared_overlays(parent, -50);
+    if (g_applied_dual_tz == 0) {
+        build_tappable_hr(parent, 0, -50, true);
+    } else {
+        if (g_dual_tz_lbl) {
+            lv_obj_align(g_dual_tz_lbl, LV_ALIGN_CENTER, -38, -50);
+        }
+        build_tappable_hr(parent, 44, -50, false);
+    }
 }
 
 /* ============================================================================== */
@@ -1745,6 +1811,7 @@ static void build_face_orbital(lv_obj_t *parent) {
 
     /* Tappable Battery Toggle inside lower inner dial */
     build_tappable_battery(parent, 0, 48, &lv_font_montserrat_14);
+    build_tappable_hr(parent, -44, 22, false);
     build_shared_overlays(parent, 26);
 
     /* Top transparent 3D Dauphine hands layer */
@@ -1819,6 +1886,8 @@ static void clear_widget_ptrs(void) {
     g_dual_tz_lbl = NULL;
     g_media_pill = NULL;
     g_media_lbl = NULL;
+    g_hr_cont = NULL;
+    g_hr_lbl = NULL;
 
     g_p_dotw = g_p_month = g_p_date_num = NULL;
     g_p_wx_pill = NULL;
@@ -1848,6 +1917,7 @@ static void sync_all_face_data(void) {
     wf_update_ble(g_ble_conn);
     wf_update_weather(&g_wx, g_wx_metric);
     wf_update_media(&g_media);
+    wf_update_hr(&g_hr);
 }
 
 void wf_set_comp_cb(wf_comp_cb_t on_comp) {
@@ -1863,6 +1933,7 @@ void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
     g_on_change = on_change;
     ws_get_weather(&g_wx);
     ws_get_media(&g_media);
+    ws_get_hr(&g_hr);
     watch_state_t s;
     ws_get(&s);
     g_applied_theme = s.accent_theme;
@@ -1934,6 +2005,25 @@ void wf_update_media(const ws_media_t *m) {
             lv_obj_clear_flag(g_d_ble_pill, LV_OBJ_FLAG_HIDDEN);
         }
     }
+}
+
+void wf_update_hr(const ws_hr_t *hr) {
+    if (hr) {
+        g_hr = *hr;
+    }
+    if (!g_hr_cont || !g_hr_lbl) return;
+    if (!g_hr.present) {
+        lv_obj_add_flag(g_hr_cont, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_clear_flag(g_hr_cont, LV_OBJ_FLAG_HIDDEN);
+    char buf[16];
+    if (g_hr.bpm > 0U) {
+        snprintf(buf, sizeof(buf), g_hr_show_unit ? "%u BPM" : "%u", (unsigned)g_hr.bpm);
+    } else {
+        snprintf(buf, sizeof(buf), "--");
+    }
+    lv_label_set_text(g_hr_lbl, buf);
 }
 
 void wf_set_face(uint8_t face_id) {

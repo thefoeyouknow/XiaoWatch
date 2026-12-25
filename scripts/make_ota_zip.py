@@ -71,8 +71,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--sd-req",
-        default="0x0123",
-        help="Comma-separated SoftDevice FWID(s) (default: 0x0123 for S140 7.3.0; XIAO also ships 0x00B6/0x0100 on older bootloaders)",
+        default="0x0123,0x0100,0x00B6,0xFFFE",
+        help="Comma-separated SoftDevice FWID(s) (default: 0x0123,0x0100,0x00B6,0xFFFE covering S140 7.3/7.0/6.1 + wildcard)",
     )
     parser.add_argument("--device-type", default="0xFFFF", help="Init packet device_type (default: 0xFFFF wildcard)")
     parser.add_argument("--device-rev", default="0xFFFF", help="Init packet device_rev (default: 0xFFFF wildcard)")

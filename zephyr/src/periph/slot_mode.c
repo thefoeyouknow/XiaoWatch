@@ -24,6 +24,7 @@
 #include "power_track.h"
 #include "alarms.h"
 #include "sensors/imu.h"
+#include "ble/gadgetbridge.h"
 #include "watch_state.h"
 
 LOG_MODULE_REGISTER(slot_mode, LOG_LEVEL_INF);
@@ -152,6 +153,8 @@ static alarm_nvs_blob_t alarm_nvs_scratch;
 static bool alarm_loaded = false;
 static imu_wake_cal_t loaded_imucal;
 static bool imucal_loaded = false;
+static char loaded_fwver[16];
+static bool fwver_loaded = false;
 static K_MUTEX_DEFINE(nvs_health_lock);
 static bool nvs_ready = false;
 
@@ -265,6 +268,13 @@ static int xw_settings_set(const char *name, size_t len,
             tmp.version == IMU_WAKE_CAL_VER) {
             loaded_imucal = tmp;
             imucal_loaded = true;
+            return 0;
+        }
+    } else if (strcmp(name, "fwver") == 0 && len > 0U && len < sizeof(loaded_fwver)) {
+        ssize_t rc = read_cb(cb_arg, loaded_fwver, len);
+        if (rc == (ssize_t)len) {
+            loaded_fwver[len] = '\0';
+            fwver_loaded = true;
             return 0;
         }
     } else if (strcmp(name, "steps") == 0 && len == sizeof(xw_persisted_steps_t)) {
@@ -729,6 +739,15 @@ int slot_mode_init(void) {
         if (err != 0) {
             LOG_WRN("[NVS] settings_load_subtree failed (%d)", err);
         }
+        if ((fwver_loaded && strcmp(loaded_fwver, XW_FW_VERSION) != 0) ||
+            (!fwver_loaded && cfg_loaded)) {
+            ws_set_just_updated(true);
+            LOG_INF("[OTA] Firmware updated (%s -> %s)",
+                    fwver_loaded ? loaded_fwver : "pre-2.1.2", XW_FW_VERSION);
+        }
+        if (!fwver_loaded || strcmp(loaded_fwver, XW_FW_VERSION) != 0) {
+            (void)settings_save_one("xw/fwver", XW_FW_VERSION, strlen(XW_FW_VERSION) + 1U);
+        }
     } else {
         LOG_ERR("[NVS] settings_subsys_init failed (%d)", err);
     }
@@ -944,5 +963,5 @@ static void ota_dfu_reboot_work_fn(struct k_work *work) {
 
 void slot_mode_enter_ota_dfu(void) {
     usonic_stop_all();
-    k_work_reschedule(&ota_dfu_reboot_work, K_MSEC(350));
+    k_work_reschedule(&ota_dfu_reboot_work, K_MSEC(1000));
 }

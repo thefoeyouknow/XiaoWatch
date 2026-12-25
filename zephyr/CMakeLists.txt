@@ -29,6 +29,7 @@ target_sources(app PRIVATE
     src/sensors/battery.c
     src/sensors/rtc_sync.c
     src/sensors/imu.c
+    src/sensors/max30102.c
     src/periph/slot_mode.c
     src/periph/usonic.c
     src/periph/flight_log.c

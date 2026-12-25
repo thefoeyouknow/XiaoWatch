@@ -353,6 +353,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container.ota.abortOta()
     }
 
+    fun dismissOtaOverlay() {
+        container.ota.dismissOverlay()
+    }
+
+    fun showOtaOverlay() {
+        container.ota.showOverlay()
+    }
+
     // Alerts & App Filters
     fun setCallAlerts(enabled: Boolean) {
         viewModelScope.launch { container.prefs.setCallAlertsEnabled(enabled) }

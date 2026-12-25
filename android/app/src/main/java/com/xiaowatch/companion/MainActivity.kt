@@ -68,6 +68,7 @@ import com.xiaowatch.companion.ui.DashboardScreen
 import com.xiaowatch.companion.ui.GuideScreen
 import com.xiaowatch.companion.ui.HealthScreen
 import com.xiaowatch.companion.ui.MainViewModel
+import com.xiaowatch.companion.ui.OtaProgressModal
 import com.xiaowatch.companion.ui.theme.XiaoColors
 import com.xiaowatch.companion.ui.theme.XiaoWatchTheme
 
@@ -137,6 +138,7 @@ class MainActivity : ComponentActivity() {
                 val backStack by nav.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route ?: Dest.Dashboard.route
                 val liveState by vm.liveState.collectAsState()
+                val otaState by vm.otaState.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val banner by vm.statusBanner.collectAsState()
 
@@ -238,6 +240,19 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+
+                if (otaState.overlayVisible) {
+                    OtaProgressModal(
+                        otaState = otaState,
+                        fromVersion = liveState.xwVersion.ifBlank { otaState.installedVersion },
+                        onCancel = { vm.abortOtaUpdate() },
+                        onHide = { vm.dismissOtaOverlay() },
+                        onDismissDone = { vm.dismissOtaOverlay() },
+                        onRetry = {
+                            otaState.latestRelease?.let { vm.startOtaUpdate(it) }
+                        }
+                    )
                 }
             }
         }

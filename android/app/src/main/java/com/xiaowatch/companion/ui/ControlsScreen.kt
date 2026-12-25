@@ -452,20 +452,40 @@ fun ControlsScreen(vm: MainViewModel) {
                     Text(otaState.errorMessage, style = MaterialTheme.typography.bodySmall, color = XiaoColors.Crimson)
                 }
 
-                val isBusy = otaState.stage == OtaStage.DOWNLOADING ||
-                    otaState.stage == OtaStage.REBOOTING_DFU ||
-                    otaState.stage == OtaStage.SCANNING_DFU ||
-                    otaState.stage == OtaStage.FLASHING
-                if (isBusy) {
-                    val pct = if (otaState.stage == OtaStage.DOWNLOADING) otaState.downloadPct else otaState.flashPct
-                    LinearProgressIndicator(
-                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(7.dp),
-                        color = XiaoColors.Cyan,
-                        trackColor = XiaoColors.SurfaceElevated
-                    )
-                    OutlinedButton(onClick = { vm.abortOtaUpdate() }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Cancel OTA")
+                if (otaState.isActive) {
+                    if (otaState.stage == OtaStage.DOWNLOADING || otaState.stage == OtaStage.FLASHING) {
+                        val pct = if (otaState.stage == OtaStage.DOWNLOADING) otaState.downloadPct else otaState.flashPct
+                        LinearProgressIndicator(
+                            progress = { (pct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(7.dp),
+                            color = XiaoColors.Cyan,
+                            trackColor = XiaoColors.SurfaceElevated
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(7.dp),
+                            color = XiaoColors.Cyan,
+                            trackColor = XiaoColors.SurfaceElevated
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!otaState.overlayVisible) {
+                            Button(
+                                onClick = { vm.showOtaOverlay() },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Cyan, contentColor = Color(0xFF001C24))
+                            ) {
+                                Text("View Progress")
+                            }
+                        }
+                        if (otaState.stage != OtaStage.VALIDATING && otaState.stage != OtaStage.RECONNECTING) {
+                            OutlinedButton(onClick = { vm.abortOtaUpdate() }, modifier = Modifier.weight(1f)) {
+                                Text("Cancel OTA")
+                            }
+                        }
                     }
                 } else {
                     val rel = otaState.latestRelease

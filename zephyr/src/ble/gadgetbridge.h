@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define XW_FW_VERSION "2.1.1"
+#define XW_FW_VERSION "2.2.0"
 
 typedef struct {
     char sender[64];
@@ -26,6 +26,7 @@ void gadgetbridge_process_rx(const uint8_t *data, size_t len);
 void gadgetbridge_tx_status(int battery_pct, bool charging);
 void gadgetbridge_tx_version(void);
 int  gadgetbridge_tx_activity(uint32_t step_delta);
+int  gadgetbridge_tx_hr(uint8_t bpm, uint8_t spo2);
 void gadgetbridge_tx_music_cmd(const char *command);
 void gadgetbridge_tx_notify_action(uint32_t id, const char *action);
 void gadgetbridge_tx_find_phone(bool ring);

@@ -19,6 +19,7 @@
 #include "sensors/battery.h"
 #include "sensors/rtc_sync.h"
 #include "sensors/imu.h"
+#include "sensors/max30102.h"
 #include "periph/slot_mode.h"
 #include "periph/usonic.h"
 #include "periph/flight_log.h"
@@ -251,6 +252,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     uint32_t last_med_gen = ws_media_get_gen();
     uint32_t last_cal_gen = ws_cal_get_gen();
     uint32_t last_cfg_gen = ws_cfg_get_gen();
+    uint32_t last_hr_gen = ws_hr_get_gen();
     uint32_t last_call_gen = ws_call_get_gen();
     uint32_t last_alm_gen = alarms_get_gen();
     int64_t last_alm_pulse_ms = 0;
@@ -262,6 +264,17 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
 
         /* Consume any wake requests that occurred while already awake */
         ws_take_wake_request();
+
+        /* Show BLE OTA bookend modals immediately */
+        if (ws_take_ota_entering()) {
+            ui_show_ota_entering();
+            lv_refr_now(NULL);
+            wait_for_lvgl_flush_idle();
+            backlight_set_pct(80U);
+        }
+        if (ws_take_just_updated()) {
+            ui_show_update_complete(XW_FW_VERSION);
+        }
 
         /* Check Incoming Notifications */
         gb_notification_t n;
@@ -384,6 +397,12 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 ui_refresh_settings();
             }
 
+            uint32_t cur_hrg = ws_hr_get_gen();
+            if (cur_hrg != last_hr_gen) {
+                last_hr_gen = cur_hrg;
+                ui_refresh_hr();
+            }
+
             if (s.time_valid && s.time.tm_sec != last_sec) {
                 last_sec = s.time.tm_sec;
                 ui_update_time(s.time.tm_hour, s.time.tm_min, s.time.tm_sec);
@@ -470,7 +489,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                                   slot_mode_usb_vbus_active() ? 1 : 0,
                                   ui_is_touch_pressed() ? 1 : 0);
 
-                /* 1. Smoothly fade out backlight PWM, silence uSonicSD, and drain async LVGL SPI flush */
+                /* 1. Smoothly fade out backlight PWM, silence uSonicSD, stop HR LEDs, and drain async LVGL SPI flush */
+                ws_hr_request_measure(false);
                 backlight_ramp_to(0, 150);
                 usonic_stop_all();
                 wait_for_lvgl_flush_idle();
@@ -686,6 +706,9 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 ui_refresh_style();
                 ui_refresh_settings();
                 last_cfg_gen = ws_cfg_get_gen();
+                if (ws_take_ota_entering()) {
+                    ui_show_ota_entering();
+                }
                 /* Auto-return to center watch face after >= 60 s of sleep (unless alarm/timer/call active) */
                 ws_call_t wake_call;
                 ws_get_call(&wake_call);
@@ -757,6 +780,8 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
     /* Seed from NVS-restored steps so a reboot never re-transmits already-synced steps */
     uint32_t last_tx_steps = boot_s.steps;
     int64_t last_step_tx_ms = -900000LL;
+    int64_t last_hr_tx_ms = -5000LL;
+    uint32_t last_hr_tx_gen = ws_hr_get_gen();
     int64_t last_poll_ms = k_uptime_get();
     uint32_t keepalive_cycles = 0;
 
@@ -765,6 +790,22 @@ void ble_thread_entry(void *p1, void *p2, void *p3) {
 
         /* Service on-demand Gadgetbridge historical health fetch immediately if requested */
         gadgetbridge_service_actfetch();
+
+        /* Forward fresh MAX30102 HR/SpO2 sample immediately (rate-limited >= 5 s) */
+        if (ble_nus_is_connected()) {
+            uint32_t cur_hg = ws_hr_get_gen();
+            int64_t now_hr_ms = k_uptime_get();
+            if (cur_hg != last_hr_tx_gen && (now_hr_ms - last_hr_tx_ms) >= 5000LL) {
+                ws_hr_t hr;
+                ws_get_hr(&hr);
+                if (hr.bpm > 0U && hr.measured_ms > 0) {
+                    if (gadgetbridge_tx_hr(hr.bpm, hr.spo2) == 0) {
+                        last_hr_tx_ms = now_hr_ms;
+                        last_hr_tx_gen = cur_hg;
+                    }
+                }
+            }
+        }
 
         int64_t now_ms = k_uptime_get();
         if ((now_ms - last_poll_ms) < 290000LL) {
@@ -835,20 +876,27 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
     }
     rtc_sync_init();
     imu_init();
+    max30102_init();
 
-    uint32_t tick_250ms = 0;
+    int64_t last_rtc_ms = 0;
+    int64_t last_batt_ms = 0;
+    int64_t last_hr_keep_ms = 0;
+    int64_t last_hr_ble_ms = 0;
 
     while (1) {
         bool sleeping = ws_is_sleeping();
 
         if (sleeping) {
+            if (max30102_is_active()) {
+                max30102_stop();
+                ws_hr_request_measure(false);
+            }
             /*
              * While sleeping, hardware INT1 on LSM6DS3TR-C (motion wake) and CST816S touch
              * handle waking the system with zero polling overhead.
              * Sensor thread sleeps up to 30s to update steps/battery in the background.
              */
             ws_wait_for_sensor_wake(K_SECONDS(30));
-            tick_250ms = 0;
             sleeping = ws_is_sleeping();
             if (sleeping) {
                 /* Update RTC, steps, and battery once per 30s background cycle */
@@ -879,8 +927,33 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             }
         }
 
-        /* RTC Time & Steps: every 1s (4 ticks) when awake */
-        if (tick_250ms % 4 == 0) {
+        /* Handle on-demand MAX30102 re-probe & active 25 Hz sampling */
+        if (ws_hr_take_reprobe_request()) {
+            max30102_init();
+        }
+        bool hr_want = ws_hr_is_measure_requested() && max30102_is_present();
+        if (hr_want && !max30102_is_active()) {
+            (void)max30102_start();
+            last_hr_keep_ms = k_uptime_get();
+        } else if (!hr_want && max30102_is_active()) {
+            max30102_stop();
+        }
+
+        int64_t now_s_ms = k_uptime_get();
+        if (max30102_is_active()) {
+            if (max30102_poll() && ble_nus_is_connected() && (now_s_ms - last_hr_ble_ms) >= 5000LL) {
+                last_hr_ble_ms = now_s_ms;
+                k_sem_give(&ble_wake_sem);
+            }
+            if ((now_s_ms - last_hr_keep_ms) >= 3000LL) {
+                last_hr_keep_ms = now_s_ms;
+                ws_activity_tagged("hr_meas");
+            }
+        }
+
+        /* RTC Time & Steps: every 1s when awake */
+        if ((now_s_ms - last_rtc_ms) >= 1000LL) {
+            last_rtc_ms = now_s_ms;
             struct tm timeinfo = {0};
             if (rtc_sync_get_time(&timeinfo) == 0) {
                 ws_set_time(&timeinfo);
@@ -897,8 +970,9 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             }
         }
 
-        /* Battery ADC: every 15s (60 ticks) when awake */
-        if (tick_250ms % 60 == 0) {
+        /* Battery ADC: every 15s when awake */
+        if ((now_s_ms - last_batt_ms) >= 15000LL) {
+            last_batt_ms = now_s_ms;
             uint16_t v_mv = 0;
             uint8_t soc = 0;
             if (battery_read(&v_mv, &soc) == 0) {
@@ -913,8 +987,7 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
             }
         }
 
-        tick_250ms++;
-        k_msleep(250);
+        k_msleep(max30102_is_active() ? 40 : 250);
     }
 }
 K_THREAD_DEFINE(sensor_thread_id, SENSOR_STACK_SIZE, sensor_thread_entry, NULL, NULL, NULL,
