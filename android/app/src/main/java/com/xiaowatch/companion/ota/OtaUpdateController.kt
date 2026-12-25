@@ -58,6 +58,7 @@ data class OtaUiState(
     val overlayVisible: Boolean = false,
     val statusMessage: String = "",
     val errorMessage: String = "",
+    val dfuTrace: List<String> = emptyList(),
     val checkedAtMs: Long = 0L
 ) {
     val isActive: Boolean
@@ -93,6 +94,13 @@ class OtaUpdateController(
     @Volatile
     private var savedWatchName: String = ""
 
+    private fun appendTrace(line: String) {
+        ble.logOta(line)
+        _state.update { st ->
+            st.copy(dfuTrace = (st.dfuTrace + line).takeLast(14))
+        }
+    }
+
     private val progressListener = object : DfuProgressListenerAdapter() {
         override fun onDeviceConnecting(deviceAddress: String) {
             _state.update { it.copy(stage = OtaStage.FLASHING, statusMessage = "Connecting to DFU bootloader…") }
@@ -122,6 +130,7 @@ class OtaUpdateController(
 
         override fun onFirmwareValidating(deviceAddress: String) {
             Log.i("XiaoWatchOta", "[$deviceAddress] Validating firmware image")
+            appendTrace("Validating firmware image")
             _state.update {
                 it.copy(
                     stage = OtaStage.VALIDATING,
@@ -147,6 +156,7 @@ class OtaUpdateController(
 
         override fun onDfuCompleted(deviceAddress: String) {
             Log.i("XiaoWatchOta", "[$deviceAddress] DFU upload completed; waiting for reconnect")
+            appendTrace("DFU upload completed; reconnecting")
             dfuController = null
             _state.update {
                 it.copy(
@@ -189,6 +199,7 @@ class OtaUpdateController(
 
         override fun onDfuAborted(deviceAddress: String) {
             Log.w("XiaoWatchOta", "[$deviceAddress] DFU aborted")
+            appendTrace("DFU aborted")
             dfuController = null
             _state.update {
                 it.copy(
@@ -203,6 +214,7 @@ class OtaUpdateController(
 
         override fun onError(deviceAddress: String, error: Int, errorType: Int, message: String?) {
             Log.e("XiaoWatchOta", "[$deviceAddress] DFU error=$error type=$errorType msg=$message")
+            appendTrace("ERR=$error type=$errorType msg=${message ?: "null"}")
             dfuController = null
             _state.update {
                 it.copy(
@@ -218,6 +230,8 @@ class OtaUpdateController(
 
     private val logListener = DfuLogListener { deviceAddress, level, message ->
         Log.i("XiaoWatchOta", "[$deviceAddress][$level] $message")
+        val shortMsg = if (message.length > 96) message.take(93) + "…" else message
+        appendTrace("[$level] $shortMsg")
     }
 
     init {
@@ -295,7 +309,8 @@ class OtaUpdateController(
                     confirmedVersion = "",
                     overlayVisible = true,
                     statusMessage = "Downloading ${release.otaZipName}…",
-                    errorMessage = ""
+                    errorMessage = "",
+                    dfuTrace = emptyList()
                 )
             }
 
@@ -358,6 +373,7 @@ class OtaUpdateController(
 
     private fun launchDfu(dfuMac: String, dfuName: String, zipUri: Uri) {
         Log.i("XiaoWatchOta", "Launching DFU for $dfuName ($dfuMac) disableMtuRequest=true PRN=6")
+        appendTrace("Launch DFU $dfuName ($dfuMac) mtu=off prn=6")
         _state.update {
             it.copy(
                 stage = OtaStage.FLASHING,

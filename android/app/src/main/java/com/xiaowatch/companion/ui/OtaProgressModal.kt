@@ -48,6 +48,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -321,6 +322,35 @@ fun OtaProgressModal(
                     color = if (stage == OtaStage.ERROR) XiaoColors.Crimson else XiaoColors.TextPrimary,
                     textAlign = TextAlign.Center
                 )
+
+                // Compact DFU trace box on error
+                if (stage == OtaStage.ERROR && otaState.dfuTrace.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0A0D12))
+                            .border(1.dp, XiaoColors.Crimson.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "DFU Trace (last ${minOf(otaState.dfuTrace.size, 8)} lines)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = XiaoColors.TextSecondary
+                        )
+                        otaState.dfuTrace.takeLast(8).forEach { line ->
+                            Text(
+                                text = line,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                lineHeight = 12.sp,
+                                color = XiaoColors.TextPrimary.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+                }
 
                 // 6-step checklist
                 Column(

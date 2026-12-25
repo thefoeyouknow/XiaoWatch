@@ -46,7 +46,7 @@ def parse_sd_req(text: str) -> list[int]:
 def build_init_packet(
     crc16: int,
     sd_req: list[int],
-    device_type: int = 0xFFFF,
+    device_type: int = 0x0052,
     device_rev: int = 0xFFFF,
     app_version: int = 0xFFFFFFFF,
 ) -> bytes:
@@ -74,7 +74,7 @@ def main() -> int:
         default="0x0123,0x0100,0x00B6,0xFFFE",
         help="Comma-separated SoftDevice FWID(s) (default: 0x0123,0x0100,0x00B6,0xFFFE covering S140 7.3/7.0/6.1 + wildcard)",
     )
-    parser.add_argument("--device-type", default="0xFFFF", help="Init packet device_type (default: 0xFFFF wildcard)")
+    parser.add_argument("--device-type", default="0x0052", help="Init packet device_type (default: 0x0052 required by Adafruit_nRF52_Bootloader)")
     parser.add_argument("--device-rev", default="0xFFFF", help="Init packet device_rev (default: 0xFFFF wildcard)")
     parser.add_argument("--app-version", default="0xFFFFFFFF", help="Init packet app_version (default: 0xFFFFFFFF wildcard)")
     args = parser.parse_args()

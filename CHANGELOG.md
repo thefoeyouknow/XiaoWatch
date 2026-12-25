@@ -11,9 +11,11 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 - Extended hardware **`WDT0`** timeout from `45 s` → **`120 s`** and fed WDT right before soft reset into `AdaDFU` (since `NRF_WDT` persists across `SYSRESETREQ` on nRF52840).
 - Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.1`**.
 
-### Android Companion App (`OtaUpdateController.kt`, `MainViewModel.kt`, `ControlsScreen.kt`)
+### Android Companion App (`OtaUpdateController.kt`, `MainViewModel.kt`, `ControlsScreen.kt`, `BleWatchManager.kt`, `OtaProgressModal.kt`) & OTA Packager (`scripts/make_ota_zip.py`)
 - Added **`.disableMtuRequest()`** (keeps MTU at 23 B / 20 B Legacy DFU payload instead of Pixel 10a's `251`-byte negotiation), lowered **`PRN` to `6`**, added `.setPrepareDataObjectDelay(400L)`, and wired `DfuLogListener` (`XiaoWatchOta`).
 - Enabled direct **`AdaDFU` recovery** (`Flash / Recover vX.Y.Z (AdaDFU)`) even when the watch is offline/stuck in bootloader mode.
+- Fixed **`scripts/make_ota_zip.py`** default `--device-type` from `0xFFFF` → **`0x0052`** (`ADAFRUIT_DEVICE_TYPE`, required by `Adafruit_nRF52_Bootloader` `dfu_init_prevalidate()` to avoid `NRF_ERROR_FORBIDDEN` / `OPERATION FAILED`).
+- Added **persistent in-app DFU trace logging** (`BleWatchManager.kt` Console `OTA` entries + `OtaUpdateController.kt` `dfuTrace` + compact dark monospace error trace box in `OtaProgressModal.kt`).
 
 ---
 

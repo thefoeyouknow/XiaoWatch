@@ -193,6 +193,10 @@ class BleWatchManager(private val context: Context) {
         _console.value = emptyList()
     }
 
+    fun logOta(text: String) {
+        logConsole("OTA", text)
+    }
+
     @SuppressLint("MissingPermission")
     fun startScan(timeoutMs: Long = 12_000L) {
         if (!hasScanPermission() || !isBluetoothEnabled()) {
