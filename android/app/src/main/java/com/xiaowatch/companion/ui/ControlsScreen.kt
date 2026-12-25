@@ -492,15 +492,15 @@ fun ControlsScreen(vm: MainViewModel) {
                     if (rel != null && rel.hasOtaAsset) {
                         Button(
                             onClick = { showOtaConfirm = true },
-                            enabled = state.isConnected,
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Cyan, contentColor = Color(0xFF001C24))
                         ) {
                             Text(
-                                if (otaState.stage == OtaStage.UPDATE_AVAILABLE)
-                                    "Download & Push ${rel.tagName} Over BLE"
-                                else
-                                    "Re-flash ${rel.tagName} Over BLE"
+                                when {
+                                    !state.isConnected -> "Flash / Recover ${rel.tagName} (AdaDFU)"
+                                    otaState.stage == OtaStage.UPDATE_AVAILABLE -> "Download & Push ${rel.tagName} Over BLE"
+                                    else -> "Re-flash ${rel.tagName} Over BLE"
+                                }
                             )
                         }
                     }

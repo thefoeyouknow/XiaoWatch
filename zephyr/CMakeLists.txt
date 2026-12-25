@@ -23,7 +23,6 @@ target_sources(app PRIVATE
     src/ui/ui.c
     src/ui/watch_faces.c
     src/ui/font_din_58.c
-    src/ui/fontawesome.c
     src/ble/ble_nus.c
     src/ble/gadgetbridge.c
     src/sensors/battery.c

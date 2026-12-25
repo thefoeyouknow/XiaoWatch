@@ -4,6 +4,19 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (Firmware Size Optimization `-Os` + BLE OTA Reliability — `v2.2.1`)
+### Firmware (`prj.conf`, `CMakeLists.txt`, `ui.h`, `flight_log.c`, `slot_mode.c`, `gadgetbridge.h`)
+- Switched `CONFIG_SPEED_OPTIMIZATIONS=y` → **`CONFIG_SIZE_OPTIMIZATIONS=y`** (`-Os`), disabled `CONFIG_LV_FONT_MONTSERRAT_48` and 30 unused LVGL widgets, and removed unused `src/ui/fontawesome.c` (zero features or pixels removed).
+- **Savings:** `FLASH: 720,412 B → 564,648 B` (**`-155.8 KB` / `-21.6%`**, `176 → 138` 4 KB flash pages, `89.28% → 69.98%`); `xiaowatch_ota.zip: 467.6 KB → 363.7 KB`; `zephyr.uf2: 1,441 KB → 1,129 KB`.
+- Extended hardware **`WDT0`** timeout from `45 s` → **`120 s`** and fed WDT right before soft reset into `AdaDFU` (since `NRF_WDT` persists across `SYSRESETREQ` on nRF52840).
+- Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.1`**.
+
+### Android Companion App (`OtaUpdateController.kt`, `MainViewModel.kt`, `ControlsScreen.kt`)
+- Added **`.disableMtuRequest()`** (keeps MTU at 23 B / 20 B Legacy DFU payload instead of Pixel 10a's `251`-byte negotiation), lowered **`PRN` to `6`**, added `.setPrepareDataObjectDelay(400L)`, and wired `DfuLogListener` (`XiaoWatchOta`).
+- Enabled direct **`AdaDFU` recovery** (`Flash / Recover vX.Y.Z (AdaDFU)`) even when the watch is offline/stuck in bootloader mode.
+
+---
+
 ## 2026-12-25 (MAX30102 Optical Heart Rate & SpO₂ Support — `v2.2.0`)
 ### Firmware (`max30102.h/.c`, `watch_state.h/.c`, `watch_faces.h/.c`, `ui.h/.c`, `gadgetbridge.h/.c`, `main.c`, `prj.conf`)
 - **Auto-Detecting MAX30102 Driver (`src/sensors/max30102.c`):** Probes `I2C1 @ 0x57` (`PART_ID == 0x15`) cleanly on boot so watches without the sensor see zero errors and zero power drain. Runs on-demand dual Red+IR FIFO sampling (~25 Hz effective after 4× averaging) with pure-integer DC removal, adaptive peak-interval BPM detection, ratio-of-ratios SpO₂ over 25-sample windows, a 48-sample PPG pulse waveform ring buffer, a 45 s safety auto-stop timeout, and strict `<1 µA` hardware shutdown (`MODE_CFG = 0x80`) whenever idle or sleeping.

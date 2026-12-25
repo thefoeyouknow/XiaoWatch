@@ -10,9 +10,6 @@
 extern "C" {
 #endif
 
-/* Font declarations */
-extern const lv_font_t fontawesome;
-
 void ui_init(void);
 void ui_update_time(int hour, int min, int sec);
 void ui_update_date(int year, int mon, int day, int wday);

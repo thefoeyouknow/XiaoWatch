@@ -955,6 +955,9 @@ static void ota_dfu_reboot_work_fn(struct k_work *work) {
 
     k_msleep(60);
 
+    /* Feed WDT right before soft reset so AdaDFU starts with full 120s budget */
+    flight_log_wdt_feed();
+
     /* Adafruit nRF52 Bootloader DFU_MAGIC_OTA_RESET (0xA8) -> cold-boot into BLE AdaDFU */
     NRF_POWER->GPREGRET = 0xA8U;
     __DSB();

@@ -9,6 +9,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelUuid
+import android.util.Log
 import com.xiaowatch.companion.ble.BleWatchManager
 import com.xiaowatch.companion.protocol.WatchProtocol
 import kotlinx.coroutines.CompletableDeferred
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import no.nordicsemi.android.dfu.DfuLogListener
 import no.nordicsemi.android.dfu.DfuProgressListenerAdapter
 import no.nordicsemi.android.dfu.DfuServiceController
 import no.nordicsemi.android.dfu.DfuServiceInitiator
@@ -119,6 +121,7 @@ class OtaUpdateController(
         }
 
         override fun onFirmwareValidating(deviceAddress: String) {
+            Log.i("XiaoWatchOta", "[$deviceAddress] Validating firmware image")
             _state.update {
                 it.copy(
                     stage = OtaStage.VALIDATING,
@@ -143,6 +146,7 @@ class OtaUpdateController(
         }
 
         override fun onDfuCompleted(deviceAddress: String) {
+            Log.i("XiaoWatchOta", "[$deviceAddress] DFU upload completed; waiting for reconnect")
             dfuController = null
             _state.update {
                 it.copy(
@@ -184,6 +188,7 @@ class OtaUpdateController(
         }
 
         override fun onDfuAborted(deviceAddress: String) {
+            Log.w("XiaoWatchOta", "[$deviceAddress] DFU aborted")
             dfuController = null
             _state.update {
                 it.copy(
@@ -197,6 +202,7 @@ class OtaUpdateController(
         }
 
         override fun onError(deviceAddress: String, error: Int, errorType: Int, message: String?) {
+            Log.e("XiaoWatchOta", "[$deviceAddress] DFU error=$error type=$errorType msg=$message")
             dfuController = null
             _state.update {
                 it.copy(
@@ -210,8 +216,13 @@ class OtaUpdateController(
         }
     }
 
+    private val logListener = DfuLogListener { deviceAddress, level, message ->
+        Log.i("XiaoWatchOta", "[$deviceAddress][$level] $message")
+    }
+
     init {
         DfuServiceListenerHelper.registerProgressListener(context, progressListener)
+        DfuServiceListenerHelper.registerLogListener(context, logListener)
     }
 
     fun checkForUpdate(currentWatchVersion: String) {
@@ -255,7 +266,11 @@ class OtaUpdateController(
         }
     }
 
-    fun startOtaPush(release: GithubReleaseInfo) {
+    fun startOtaPush(
+        release: GithubReleaseInfo,
+        fallbackMac: String = "",
+        fallbackName: String = ""
+    ) {
         val watchState = ble.liveState.value
         if (!release.hasOtaAsset) {
             _state.update {
@@ -266,17 +281,8 @@ class OtaUpdateController(
             }
             return
         }
-        if (!watchState.isConnected) {
-            _state.update {
-                it.copy(
-                    stage = OtaStage.ERROR,
-                    errorMessage = "Connect XiaoWatch before pushing an OTA update."
-                )
-            }
-            return
-        }
-        savedWatchMac = watchState.deviceAddress
-        savedWatchName = watchState.deviceName
+        savedWatchMac = watchState.deviceAddress.ifBlank { fallbackMac }
+        savedWatchName = watchState.deviceName.ifBlank { fallbackName }
 
         scope.launch {
             _state.update {
@@ -309,22 +315,30 @@ class OtaUpdateController(
                 return@launch
             }
 
-            _state.update {
-                it.copy(stage = OtaStage.REBOOTING_DFU, statusMessage = "Rebooting watch into BLE DFU mode…")
+            if (watchState.isConnected) {
+                _state.update {
+                    it.copy(stage = OtaStage.REBOOTING_DFU, statusMessage = "Rebooting watch into BLE DFU mode…")
+                }
+                ble.sendLine(WatchProtocol.buildEnterOta())
+                delay(700L)
+                ble.disconnect(clearReconnect = true)
+                delay(1_500L)
+                _state.update {
+                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Scanning for DFU bootloader (AdaDFU)…")
+                }
+            } else {
+                _state.update {
+                    it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Scanning for AdaDFU bootloader (recovery mode)…")
+                }
             }
-            ble.sendLine(WatchProtocol.buildEnterOta())
-            delay(700L)
-            ble.disconnect(clearReconnect = true)
-            delay(1_500L)
 
-            _state.update {
-                it.copy(stage = OtaStage.SCANNING_DFU, statusMessage = "Scanning for DFU bootloader (AdaDFU)…")
-            }
             val found = scanForDfuTarget(savedWatchMac, timeoutMs = 15_000L)
             if (found == null) {
+                Log.w("XiaoWatchOta", "AdaDFU target not found (savedMac=$savedWatchMac)")
                 _state.update {
                     it.copy(
                         stage = OtaStage.ERROR,
+                        overlayVisible = true,
                         statusMessage = "",
                         errorMessage = "DFU bootloader not found. Confirm watch runs v2.1.0+ firmware."
                     )
@@ -333,6 +347,7 @@ class OtaUpdateController(
                 return@launch
             }
 
+            Log.i("XiaoWatchOta", "Found DFU target ${found.second} (${found.first}); starting DFU")
             launchDfu(found.first, found.second, Uri.fromFile(zipFile))
         }
     }
@@ -342,6 +357,7 @@ class OtaUpdateController(
     }
 
     private fun launchDfu(dfuMac: String, dfuName: String, zipUri: Uri) {
+        Log.i("XiaoWatchOta", "Launching DFU for $dfuName ($dfuMac) disableMtuRequest=true PRN=6")
         _state.update {
             it.copy(
                 stage = OtaStage.FLASHING,
@@ -352,9 +368,11 @@ class OtaUpdateController(
         DfuServiceInitiator.createDfuNotificationChannel(context)
         dfuController = DfuServiceInitiator(dfuMac)
             .setDeviceName(dfuName.ifBlank { "AdaDFU" })
+            .disableMtuRequest()
             .setKeepBond(false)
             .setPacketsReceiptNotificationsEnabled(true)
-            .setPacketsReceiptNotificationsValue(8)
+            .setPacketsReceiptNotificationsValue(6)
+            .setPrepareDataObjectDelay(400L)
             .setForeground(true)
             .setZip(zipUri)
             .start(context, XiaoWatchDfuService::class.java)

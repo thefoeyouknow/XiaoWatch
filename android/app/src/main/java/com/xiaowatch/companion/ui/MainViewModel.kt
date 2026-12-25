@@ -346,7 +346,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startOtaUpdate(release: GithubReleaseInfo) {
-        container.ota.startOtaPush(release)
+        container.ota.startOtaPush(
+            release = release,
+            fallbackMac = container.cachedPrefs.pairedMac,
+            fallbackName = container.cachedPrefs.pairedName
+        )
     }
 
     fun abortOtaUpdate() {

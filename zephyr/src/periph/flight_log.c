@@ -100,7 +100,7 @@ static void wdt_init_start(void) {
     }
     struct wdt_timeout_cfg cfg = {
         .window.min = 0U,
-        .window.max = 45000U, /* 45s timeout (fed every frame awake & every 5s in sleep) */
+        .window.max = 120000U, /* 120s timeout so WDT surviving SYSRESETREQ never kills AdaDFU BLE OTA */
         .callback = NULL,
         .flags = WDT_FLAG_RESET_SOC,
     };

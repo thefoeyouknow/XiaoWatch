@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define XW_FW_VERSION "2.2.0"
+#define XW_FW_VERSION "2.2.1"
 
 typedef struct {
     char sender[64];
