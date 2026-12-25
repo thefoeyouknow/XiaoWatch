@@ -4,6 +4,20 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-25 (MAX30102 Optical HR Back Cover + Curved-Horn Ergonomic Case & Bambu P1S Configs)
+### 3D CAD (`cad/xiaowatch_case_AI.scad`, `cad/xiaowatch_case_hr.stl`, `cad/xiaowatch_back_hr_pod.stl`, `cad/xiaowatch_case_AI.3mf`)
+- **Single-Piece Centered MAX30102 Optical Pod Back Cover (`max_layout = "center_pod"`):**
+  - Added drop-in pocket (`15.96 × 20.86 mm` with `0.18 mm/side` clearance) for the **MH-ET LIVE MAX30102** HR/SpO2 board (`cad/MAX30102_MH_ET_LIVE_BOARD_v8.step/.stl`), seating bare PCB edges dead-flat so the optical IC and `2.49 mm` SOT-23 regulators carry zero compressive load.
+  - Added unified `14.20 × 15.70 mm` SMD/pad relief well shielded behind `0.40 mm` solid PETG skin (`max_ldo_skin = 0.40 mm`), plus a chamfered `6.10 × 3.80 mm` optical window dead-centered at `(0, 0)`.
+  - Sculpted 3-stage soft-shoulder ergonomic wrist pod (`max_pod_h = 1.55 mm`) keeps outer visible case rim slim at **`15.77 mm`** (`17.32 mm` pod apex over glass; preserves full clearance for unmodified Round Display + stock XIAO + `501522` LiPo over microSD).
+  - Also includes selectable presets for `offcenter_flat`, `center_flat`, `none` (standard v2), and `part = "cutaway_hr"` X-Z cross-section with ghost reference parts.
+- **Flush M2 Screw Counterbores:** Widened to `Ø4.50 mm`, deepened to `1.55 mm` inside the pod flange (preserving `5.60 mm` boss pass-through for existing **M2 × 10 mm** screws), and added `0.20 mm × 45°` wrist-side comfort chamfers.
+- **Dress/Sport Curved-Horn Integrated Lugs:** Replaced boxy lug ears with a 16-station `G1`-tangent cubic Bezier loft emerging smoothly from the round mid-case (`~49°` off 12/6 o'clock) right below the bezel, tapering to a refined `3.40 mm` chamfered nose, with spring bars lowered `1.05 mm` (`lug_pin_from_rear = 3.15 mm`) for wrist stability and MAX30102 optical lock while remaining **100% support-free on the lugs** (`Z = 0` flat heels, `<= 45°` lift).
+- **Continuous Wrist-Tuck Profile & 2-Stage Bezel:** Paired `bottom_chamfer = 0.90 mm` with an inward-tapered back-cover flange (`R = 23.05 → 22.35 mm`) to eliminate the seam step, refined the top bezel into a 2-stage machined-style chamfer (`1.60 mm`), lowered `strap_pocket_h` to `6.00 mm`, and aligned 3 o'clock crown guards cleanly to the lower bevel. Verified zero interference via CGAL `check_overlap`.
+- **Bambu Studio Print Profiles (`cad/bambu_studio/`):** Added directly importable Bambu Lab P1S (`0.4 mm` nozzle) Process + Filament JSON configs for **PETG** (low-gloss `245 °C`, `0.12 mm` precision / `0.16 mm` first layer = exact 3-layer `0.40 mm` LDO skin, `0.20 mm` support Z-gap) and **ABS** (`99.5%` shrinkage compensation for exact `43.50 mm` glass bore fit, `5 mm` brim, `100 °C` bed, aux fan OFF).
+
+---
+
 ## 2026-12-23 (Outlook 365-Style Calendar Views + Linked Date Pills)
 ### Calendar & Watch Faces
 - **Linked date/calendar pills to Calendar applet** (`watch_faces.h/c`, `ui.c`): added `WF_COMP_CALENDAR` so tapping **Digital**'s `cal_pill`, **Orbital**'s `date_pill`, or **Pilot**'s 3 o'clock `date_box` jumps straight to Calendar on today's date.

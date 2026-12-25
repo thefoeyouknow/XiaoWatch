@@ -1,0 +1,55 @@
+{
+    "type": "filament",
+    "from": "User",
+    "is_custom_defined": "0",
+    "version": "1.9.0.0",
+    "inherits": "Bambu PETG Basic @BBL X1C",
+    "name": "XiaoWatch HR - Bambu PETG (Low-Gloss)",
+    "filament_settings_id": [
+        "XiaoWatch HR - Bambu PETG (Low-Gloss)"
+    ],
+    "compatible_printers": [
+        "Bambu Lab P1S 0.4 nozzle",
+        "Bambu Lab X1 Carbon 0.4 nozzle",
+        "Bambu Lab P1P 0.4 nozzle"
+    ],
+    "nozzle_temperature": [
+        "245"
+    ],
+    "nozzle_temperature_initial_layer": [
+        "245"
+    ],
+    "textured_plate_temp": [
+        "70"
+    ],
+    "textured_plate_temp_initial_layer": [
+        "75"
+    ],
+    "hot_plate_temp": [
+        "70"
+    ],
+    "hot_plate_temp_initial_layer": [
+        "75"
+    ],
+    "eng_plate_temp": [
+        "70"
+    ],
+    "eng_plate_temp_initial_layer": [
+        "75"
+    ],
+    "fan_min_speed": [
+        "35"
+    ],
+    "fan_max_speed": [
+        "60"
+    ],
+    "overhang_fan_speed": [
+        "80"
+    ],
+    "additional_cooling_fan_speed": [
+        "0"
+    ],
+    "filament_max_volumetric_speed": [
+        "11"
+    ]
+}
