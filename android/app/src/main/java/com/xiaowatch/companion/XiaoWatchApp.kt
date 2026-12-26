@@ -6,6 +6,7 @@ import com.xiaowatch.companion.data.AppPreferences
 import com.xiaowatch.companion.data.UserPrefs
 import com.xiaowatch.companion.data.WeatherRepository
 import com.xiaowatch.companion.data.XiaoWatchDatabase
+import com.xiaowatch.companion.ota.AppUpdateController
 import com.xiaowatch.companion.ota.FirmwareUpdateRepository
 import com.xiaowatch.companion.ota.OtaUpdateController
 import com.xiaowatch.companion.service.CalendarSyncManager
@@ -28,6 +29,7 @@ class AppContainer(app: Application) {
     val calendar = CalendarSyncManager(app)
     val firmwareRepo = FirmwareUpdateRepository(app)
     val ota = OtaUpdateController(app, firmwareRepo, ble)
+    val appUpdate = AppUpdateController(app, firmwareRepo)
 
     @Volatile
     var cachedPrefs: UserPrefs = UserPrefs()

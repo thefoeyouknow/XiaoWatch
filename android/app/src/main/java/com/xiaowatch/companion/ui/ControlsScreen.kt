@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xiaowatch.companion.ota.AppUpdateStage
 import com.xiaowatch.companion.ota.OtaStage
 import com.xiaowatch.companion.protocol.WatchAlarm
 import com.xiaowatch.companion.protocol.WatchConfigPatch
@@ -71,6 +73,7 @@ fun ControlsScreen(vm: MainViewModel) {
     val cityResults by vm.cityResults.collectAsState()
     val calendars by vm.deviceCalendars.collectAsState()
     val otaState by vm.otaState.collectAsState()
+    val appUpdateState by vm.appUpdateState.collectAsState()
     val steps by vm.todaySteps.collectAsState()
     val cfg = state.config
 
@@ -503,6 +506,107 @@ fun ControlsScreen(vm: MainViewModel) {
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Companion App OTA (GitHub Releases APK) Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = XiaoColors.Surface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, XiaoColors.Border, RoundedCornerShape(20.dp))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, tint = XiaoColors.Emerald)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Companion App OTA", style = MaterialTheme.typography.titleMedium)
+                    }
+                    TextButton(
+                        enabled = !appUpdateState.isBusy,
+                        onClick = { vm.checkAppUpdate() }
+                    ) {
+                        Text(if (appUpdateState.stage == AppUpdateStage.CHECKING) "Checking…" else "Check GitHub")
+                    }
+                }
+                Text(
+                    text = "Installed: v${appUpdateState.installedVersion} (${appUpdateState.installedVersionCode})",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                appUpdateState.latestRelease?.let { rel ->
+                    val sizeMb = if (rel.apkSize > 0L) {
+                        String.format(Locale.US, " • %.1f MB", rel.apkSize / (1024.0 * 1024.0))
+                    } else ""
+                    Text(
+                        text = "GitHub Latest: v${rel.apkVersion} (${rel.publishedAt.ifBlank { "release" }})$sizeMb",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (appUpdateState.statusMessage.isNotBlank()) {
+                    Text(appUpdateState.statusMessage, style = MaterialTheme.typography.bodySmall, color = XiaoColors.Emerald)
+                }
+                if (appUpdateState.errorMessage.isNotBlank()) {
+                    Text(appUpdateState.errorMessage, style = MaterialTheme.typography.bodySmall, color = XiaoColors.Crimson)
+                }
+
+                if (appUpdateState.stage == AppUpdateStage.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { (appUpdateState.downloadPct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(7.dp),
+                        color = XiaoColors.Emerald,
+                        trackColor = XiaoColors.SurfaceElevated
+                    )
+                } else {
+                    val rel = appUpdateState.latestRelease
+                    when (appUpdateState.stage) {
+                        AppUpdateStage.UPDATE_AVAILABLE -> {
+                            if (rel != null && rel.hasApkAsset) {
+                                Button(
+                                    onClick = { vm.downloadAndInstallAppUpdate(rel) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                                ) {
+                                    Text("Download & Install v${rel.apkVersion}")
+                                }
+                            }
+                        }
+                        AppUpdateStage.NEEDS_INSTALL_PERMISSION -> {
+                            Button(
+                                onClick = { vm.openAppInstallSettings() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                            ) {
+                                Text("Allow App Installs")
+                            }
+                        }
+                        AppUpdateStage.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = { vm.installDownloadedAppUpdate() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                            ) {
+                                Text("Install Downloaded APK")
+                            }
+                        }
+                        AppUpdateStage.UP_TO_DATE -> {
+                            if (rel != null && rel.hasApkAsset) {
+                                OutlinedButton(
+                                    onClick = { vm.downloadAndInstallAppUpdate(rel) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Re-install v${rel.apkVersion}")
+                                }
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }

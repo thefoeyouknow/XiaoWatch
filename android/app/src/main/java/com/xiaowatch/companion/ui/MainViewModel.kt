@@ -15,6 +15,7 @@ import com.xiaowatch.companion.data.DailyStepSum
 import com.xiaowatch.companion.data.HeartRateEntity
 import com.xiaowatch.companion.data.HourlyStepSum
 import com.xiaowatch.companion.data.UserPrefs
+import com.xiaowatch.companion.ota.AppUpdateUiState
 import com.xiaowatch.companion.ota.GithubReleaseInfo
 import com.xiaowatch.companion.ota.OtaUiState
 import com.xiaowatch.companion.protocol.WatchAlarm
@@ -60,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val console: StateFlow<List<ConsoleEntry>> = container.ble.console
     val upcomingEvents: StateFlow<List<UpcomingCalendarEvent>> = container.upcomingEvents
     val otaState: StateFlow<OtaUiState> = container.ota.state
+    val appUpdateState: StateFlow<AppUpdateUiState> = container.appUpdate.state
     private var autoCheckedGithub = false
 
     val prefs: StateFlow<UserPrefs> = container.prefs.prefsFlow
@@ -95,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshCalendars()
         loadInstalledApps()
+        container.appUpdate.checkForUpdate()
         viewModelScope.launch {
             liveState.collect { st ->
                 if (!autoCheckedGithub && st.supportsXwExtensions && st.xwVersion.isNotBlank()) {
@@ -363,6 +366,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showOtaOverlay() {
         container.ota.showOverlay()
+    }
+
+    fun checkAppUpdate() {
+        container.appUpdate.checkForUpdate()
+    }
+
+    fun downloadAndInstallAppUpdate(release: GithubReleaseInfo) {
+        container.appUpdate.downloadAndInstall(release)
+    }
+
+    fun installDownloadedAppUpdate() {
+        container.appUpdate.installDownloadedApk()
+    }
+
+    fun openAppInstallSettings() {
+        container.appUpdate.openInstallPermissionSettings()
+    }
+
+    fun onAppResumed() {
+        container.appUpdate.onHostResumed()
     }
 
     // Alerts & App Filters

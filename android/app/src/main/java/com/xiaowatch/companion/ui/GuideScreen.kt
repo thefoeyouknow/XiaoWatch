@@ -127,6 +127,7 @@ private val GuideSections = listOf(
             "Built-In Open-Meteo Weather: Uses GPS or manual city search (°F/°C) — no Breezy Weather required.",
             "Native Calendar Sync: Reads CalendarContract directly (next 16 events) with exact UTC midnight all-day handling.",
             "GitHub Diff Check & Wireless BLE OTA: App auto-checks thefoeyouknow/XiaoWatch releases when connected to v2.1.0+ watches, asks confirmation, sends xw_ota (0xA8 → AdaDFU), and flashes xiaowatch_ota.zip via Nordic DFU.",
+            "In-App Companion App OTA: App also checks GitHub Releases automatically for newer signed xiaowatch-companion.apk builds and installs updates in-place from the Watch or Controls tab.",
             "100% Gadgetbridge Compatible: You can still pair with Gadgetbridge anytime; xw_* commands are strictly additive and never send unsolicited traffic."
         )
     ),

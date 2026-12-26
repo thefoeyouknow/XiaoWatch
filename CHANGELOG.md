@@ -10,7 +10,10 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 - Kept battery `%` / icon long-press toggle (`bat_long_press_cb()`) and `wf_set_face()` intact.
 - Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.3`**.
 
-### Android Companion App (`GuideScreen.kt`)
+### Android Companion App (`build.gradle.kts`, `AndroidManifest.xml`, `file_paths.xml`, `FirmwareUpdateRepository.kt`, `AppUpdateController.kt`, `DashboardScreen.kt`, `ControlsScreen.kt`, `GuideScreen.kt`)
+- Added an in-app **Companion App OTA** pipeline backed by GitHub Releases (`thefoeyouknow/XiaoWatch`, scanning the latest non-draft/non-prerelease entries for `.apk` assets so firmware-only and app-only releases stay independent).
+- Configured `REQUEST_INSTALL_PACKAGES` + scoped `FileProvider` (`cacheDir/apk/`), download integrity validation (size + `PK` header), permission-grant resume detection (`onHostResumed()`), and Dashboard/Controls update cards.
+- Aligned Android versioning with firmware releases (**`v2.2.3`**, `versionCode = 20203`), ignored `xiaowatch-companion*.apk` in `.gitignore`, and added JVM unit tests (`FirmwareUpdateRepositoryTest.kt`).
 - Updated the built-in User Guide navigation bullet to reflect that faces are changed in **Faces & Style** or the **Controls** tab.
 
 ---

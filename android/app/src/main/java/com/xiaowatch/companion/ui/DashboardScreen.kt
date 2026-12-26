@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xiaowatch.companion.ble.BleConnectionState
+import com.xiaowatch.companion.ota.AppUpdateStage
 import com.xiaowatch.companion.ota.OtaStage
 import com.xiaowatch.companion.ui.theme.XiaoColors
 import java.text.SimpleDateFormat
@@ -93,6 +94,7 @@ fun DashboardScreen(
     val scanResults by vm.scanResults.collectAsState()
     val finding by vm.findingWatch.collectAsState()
     val otaState by vm.otaState.collectAsState()
+    val appUpdateState by vm.appUpdateState.collectAsState()
 
     var showScanner by remember { mutableStateOf(false) }
     var showOtaConfirm by remember { mutableStateOf(false) }
@@ -309,6 +311,83 @@ fun DashboardScreen(
                                 Text("View Progress")
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Prominent Companion App Update Card (shown when GitHub has a newer APK or install is in progress)
+        if (appUpdateState.stage in setOf(
+                AppUpdateStage.UPDATE_AVAILABLE,
+                AppUpdateStage.DOWNLOADING,
+                AppUpdateStage.NEEDS_INSTALL_PERMISSION,
+                AppUpdateStage.READY_TO_INSTALL
+            )
+        ) {
+            val appRel = appUpdateState.latestRelease
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = XiaoColors.Emerald.copy(alpha = 0.12f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, XiaoColors.Emerald.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = XiaoColors.Emerald)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (appUpdateState.stage == AppUpdateStage.DOWNLOADING) {
+                                appUpdateState.statusMessage.ifBlank { "Downloading app update…" }
+                            } else {
+                                "App Update: v${appUpdateState.installedVersion} → v${appRel?.apkVersion.orEmpty()}"
+                            },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    if (appUpdateState.stage == AppUpdateStage.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { (appUpdateState.downloadPct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(7.dp),
+                            color = XiaoColors.Emerald,
+                            trackColor = XiaoColors.SurfaceElevated
+                        )
+                    } else if (appUpdateState.statusMessage.isNotBlank()) {
+                        Text(
+                            text = appUpdateState.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    when (appUpdateState.stage) {
+                        AppUpdateStage.UPDATE_AVAILABLE -> {
+                            if (appRel != null) {
+                                Button(
+                                    onClick = { vm.downloadAndInstallAppUpdate(appRel) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                                ) {
+                                    Text("Update App")
+                                }
+                            }
+                        }
+                        AppUpdateStage.NEEDS_INSTALL_PERMISSION -> {
+                            Button(
+                                onClick = { vm.openAppInstallSettings() },
+                                colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                            ) {
+                                Text("Allow App Installs")
+                            }
+                        }
+                        AppUpdateStage.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = { vm.installDownloadedAppUpdate() },
+                                colors = ButtonDefaults.buttonColors(containerColor = XiaoColors.Emerald, contentColor = Color(0xFF001C12))
+                            ) {
+                                Text("Install Now")
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
