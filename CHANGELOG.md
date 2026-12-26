@@ -4,6 +4,17 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-26 (Disable Accidental Long-Press Face Cycling — `v2.2.3`)
+### Firmware (`prj.conf`, `gadgetbridge.h`, `watch_faces.c`)
+- Removed watch-face screen long-press cycling (`root_long_press_cb()` and `g_root` clickable/long-press listener) along with unused face-switch toast code (`face_names_upper`, `g_face_toast`, `g_face_toast_tmr`, `show_face_toast()`). Watch faces are now changed exclusively via on-watch **Faces & Style** or the Android companion app.
+- Kept battery `%` / icon long-press toggle (`bat_long_press_cb()`) and `wf_set_face()` intact.
+- Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.3`**.
+
+### Android Companion App (`GuideScreen.kt`)
+- Updated the built-in User Guide navigation bullet to reflect that faces are changed in **Faces & Style** or the **Controls** tab.
+
+---
+
 ## 2026-12-25 (Friendly OTA Screens & Time Estimate — `v2.2.2`)
 ### Firmware (`prj.conf`, `gadgetbridge.h`, `ui.c`)
 - Reworded the watch pre-OTA splash (`ui_show_ota_entering()`) into plain English with an honest duration note based on the measured `9m 25s` `v2.2.1` BLE OTA (`"WATCH UPDATE"` / `"UPDATING..."` / `"Takes ~10 minutes.\nScreen turns off while updating.\nKeep your phone nearby."`).

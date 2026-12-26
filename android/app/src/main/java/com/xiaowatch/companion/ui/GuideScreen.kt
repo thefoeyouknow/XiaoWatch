@@ -75,7 +75,7 @@ private val GuideSections = listOf(
         title = "5-Panel Navigation & Waking",
         summary = "Swipe in any direction from the watch face to jump straight into core views.",
         bullets = listOf(
-            "Center: Watch Faces — long-press the face to cycle Pilot, Digital, and Orbital.",
+            "Center: Watch Faces — Pilot, Digital, and Orbital (change in on-watch Faces & Style or the Controls tab).",
             "Swipe Up: Activity — Today | 24H | 7D step goal & bar charts (microSD /DAILY.CSV).",
             "Swipe Down: Notifications — paged cards with app-colored accents and dismiss actions.",
             "Swipe Left: App Launcher — curved wheel with 10 lazy-loaded applets.",

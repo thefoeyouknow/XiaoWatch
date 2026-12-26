@@ -29,12 +29,6 @@ static const char *const face_names[WF_COUNT] = {
     "Orbital",
 };
 
-static const char *const face_names_upper[WF_COUNT] = {
-    "PILOT",
-    "DIGITAL",
-    "ORBITAL",
-};
-
 static const char *const day_names[7] = {
     "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"
 };
@@ -146,10 +140,6 @@ static lv_obj_t *g_o_date_lbl = NULL;
 static lv_obj_t *g_o_steps_lbl = NULL;
 static lv_obj_t *g_o_wx_pill = NULL;
 static lv_obj_t *g_o_ble_dot = NULL;
-
-/* Transient Face-Switch Toast Pill */
-static lv_obj_t *g_face_toast = NULL;
-static lv_timer_t *g_face_toast_tmr = NULL;
 
 /* ============================================================================== */
 /* Fast Integer Q14 Trigonometry (Zero Soft-Float sinf/cosf in Render Loops!)     */
@@ -1826,60 +1816,10 @@ static void build_face_orbital(lv_obj_t *parent) {
 }
 
 /* ============================================================================== */
-/* Face Lifecycle, Long-Press Switcher & Live Data Updates                        */
+/* Face Lifecycle & Live Data Updates                                             */
 /* ============================================================================== */
 
-static void face_toast_hide(void) {
-    if (g_face_toast_tmr) {
-        lv_timer_del(g_face_toast_tmr);
-        g_face_toast_tmr = NULL;
-    }
-    if (g_face_toast) {
-        lv_obj_del(g_face_toast);
-        g_face_toast = NULL;
-    }
-}
-
-static void face_toast_tmr_cb(lv_timer_t *t) {
-    ARG_UNUSED(t);
-    g_face_toast_tmr = NULL; /* 1-shot timer auto-deletes after callback */
-    if (g_face_toast) {
-        lv_obj_del(g_face_toast);
-        g_face_toast = NULL;
-    }
-}
-
-static void show_face_toast(uint8_t face_id) {
-    if (!g_root) return;
-    face_toast_hide();
-    if (face_id >= WF_COUNT) face_id = WF_PILOT;
-
-    g_face_toast = lv_obj_create(g_root);
-    lv_obj_set_size(g_face_toast, 96, 24);
-    lv_obj_align(g_face_toast, LV_ALIGN_BOTTOM_MID, 0, -14);
-    lv_obj_set_style_bg_color(g_face_toast, g_applied_night_red ? lv_color_hex(0x180303) : lv_color_hex(0x0B1528), 0);
-    lv_obj_set_style_bg_opa(g_face_toast, LV_OPA_90, 0);
-    lv_obj_set_style_border_color(g_face_toast, wf_accent_col(), 0);
-    lv_obj_set_style_border_width(g_face_toast, 1, 0);
-    lv_obj_set_style_radius(g_face_toast, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_pad_all(g_face_toast, 0, 0);
-    lv_obj_clear_flag(g_face_toast, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t *lbl = lv_label_create(g_face_toast);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_letter_space(lbl, 2, 0);
-    lv_obj_set_style_text_color(lbl, lv_color_hex(0xE8F4FF), 0);
-    lv_label_set_text(lbl, face_names_upper[face_id]);
-    lv_obj_center(lbl);
-
-    g_face_toast_tmr = lv_timer_create(face_toast_tmr_cb, 1100, NULL);
-    if (g_face_toast_tmr) {
-        lv_timer_set_repeat_count(g_face_toast_tmr, 1);
-    }
-}
-
 static void clear_widget_ptrs(void) {
-    face_toast_hide();
     g_canvas_layer = NULL;
     g_bat_touch_btn = NULL;
     g_bat_pct_lbl = NULL;
@@ -1900,13 +1840,6 @@ static void clear_widget_ptrs(void) {
     g_d_last_12h = -1;
 
     g_o_bg = g_o_date_lbl = g_o_steps_lbl = g_o_wx_pill = g_o_ble_dot = NULL;
-}
-
-static void root_long_press_cb(lv_event_t *e) {
-    ARG_UNUSED(e);
-    wf_set_face((uint8_t)((g_active_face + 1U) % WF_COUNT));
-    show_face_toast(g_active_face);
-    ws_activity_tagged("face_cycle");
 }
 
 static void sync_all_face_data(void) {
@@ -1943,9 +1876,6 @@ void wf_init(lv_obj_t *parent, wf_changed_cb_t on_change) {
     if (g_active_face >= WF_COUNT) {
         g_active_face = WF_PILOT;
     }
-
-    lv_obj_add_flag(g_root, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(g_root, root_long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
     wf_set_face(g_active_face);
 }
