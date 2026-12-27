@@ -156,6 +156,13 @@ fun OtaProgressModal(
                             color = accentColor
                         )
                     }
+                    if (otaState.dfuModeLabel.isNotBlank()) {
+                        Text(
+                            text = otaState.dfuModeLabel,
+                            fontSize = 11.sp,
+                            color = if (otaState.dfuHighSpeed) XiaoColors.Emerald else XiaoColors.TextSecondary
+                        )
+                    }
                 }
 
                 // 136 dp Circular Radial Gauge
@@ -450,7 +457,11 @@ fun OtaProgressModal(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Updates take about 9–10 minutes. Your watch screen will stay dark while installing — keep your phone nearby until Step 6 finishes.",
+                            text = if (otaState.dfuHighSpeed) {
+                                "High-speed mode active (~1 min). Your watch screen stays dark while installing — keep your phone nearby until Step 6 finishes."
+                            } else {
+                                "Legacy bootloader detected (~4–5 min). Upgrade the watch bootloader to Adafruit v0.11.0 once over USB to unlock ~1 min updates."
+                            },
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             color = XiaoColors.TextSecondary

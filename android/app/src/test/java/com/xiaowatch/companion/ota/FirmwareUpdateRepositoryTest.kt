@@ -96,4 +96,31 @@ class FirmwareUpdateRepositoryTest {
         assertEquals("", info.apkUrl)
         assertEquals("", info.apkName)
     }
+
+    @Test
+    fun selectDfuProfile_detectsHighSpeedAndLegacyBootloaders() {
+        val modern = OtaUpdateController.selectDfuProfile("0.11.0", pktHasWriteProp = true)
+        assertTrue(modern.highSpeed)
+        assertEquals(247, modern.requestMtu)
+        assertEquals(6, modern.prn)
+        assertEquals(200L, modern.prepareDelayMs)
+        assertTrue(modern.summaryLabel.contains("v0.11.0"))
+
+        val legacy = OtaUpdateController.selectDfuProfile("0.6.1", pktHasWriteProp = false)
+        assertFalse(legacy.highSpeed)
+        assertEquals(null, legacy.requestMtu)
+        assertEquals(12, legacy.prn)
+        assertEquals(400L, legacy.prepareDelayMs)
+        assertTrue(legacy.summaryLabel.contains("Legacy"))
+
+        val writeOnly = OtaUpdateController.selectDfuProfile("", pktHasWriteProp = true)
+        assertTrue(writeOnly.highSpeed)
+        assertEquals(247, writeOnly.requestMtu)
+        assertEquals(6, writeOnly.prn)
+
+        val unknown = OtaUpdateController.selectDfuProfile("", pktHasWriteProp = false)
+        assertFalse(unknown.highSpeed)
+        assertEquals(null, unknown.requestMtu)
+        assertEquals(12, unknown.prn)
+    }
 }

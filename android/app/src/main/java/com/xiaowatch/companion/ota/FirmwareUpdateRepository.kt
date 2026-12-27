@@ -130,52 +130,49 @@ class FirmwareUpdateRepository(private val context: Context) {
         }
     }
 
+    private fun fetchRecentReleasesJson(repo: String): JSONArray {
+        val url = "https://api.github.com/repos/$repo/releases?per_page=10"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "XiaoWatchCompanion/1.0")
+        }
+        val body = try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("GitHub returned HTTP $code")
+            }
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+        return JSONArray(body)
+    }
+
     suspend fun fetchLatestRelease(repo: String = DEFAULT_REPO): Result<GithubReleaseInfo> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = "https://api.github.com/repos/$repo/releases/latest"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "XiaoWatchCompanion/1.0")
-                }
-                val body = try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        error("GitHub returned HTTP $code")
+                val arr = fetchRecentReleasesJson(repo)
+                var firstPublic: GithubReleaseInfo? = null
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) {
+                        continue
                     }
-                    conn.inputStream.bufferedReader().use { it.readText() }
-                } finally {
-                    conn.disconnect()
+                    val info = parseReleaseJson(obj)
+                    if (firstPublic == null) firstPublic = info
+                    if (info.hasOtaAsset) return@runCatching info
                 }
-                parseReleaseJson(JSONObject(body))
+                firstPublic ?: error("No published GitHub releases found")
             }
         }
 
     suspend fun fetchLatestAppRelease(repo: String = DEFAULT_REPO): Result<GithubReleaseInfo?> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = "https://api.github.com/repos/$repo/releases?per_page=10"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "XiaoWatchCompanion/1.0")
-                }
-                val body = try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        error("GitHub returned HTTP $code")
-                    }
-                    conn.inputStream.bufferedReader().use { it.readText() }
-                } finally {
-                    conn.disconnect()
-                }
-
-                val arr = JSONArray(body)
+                val arr = fetchRecentReleasesJson(repo)
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) {

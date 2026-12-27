@@ -4,6 +4,16 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-26 (High-Speed BLE DFU Auto-Negotiation — App `v2.2.4`)
+### Android Companion App (`WatchProtocol.kt`, `FirmwareUpdateRepository.kt`, `OtaUpdateController.kt`, `OtaProgressModal.kt`, `build.gradle.kts`)
+- Added **automatic DFU bootloader capability probing** (`probeDfuCapabilities()`, checking DFU Packet `00001532` `PROPERTY_WRITE` and DIS `0x2A26` firmware revision with a 3.5 s timeout before launching Nordic DFU).
+- **High-speed path (`>= v0.7.0` / Adafruit `v0.11.0`):** requests **`MTU 247`** (`244 B/pkt`, 12.2× larger than legacy `20 B/pkt`), `PRN = 6`, and `200 ms` prepare delay to unlock **~40–60 s** wireless updates alongside 2M PHY & `SPEEDUP_FLASH_WRITES`.
+- **Legacy path (stock Seeed `v0.6.1`):** keeps `disableMtuRequest()` and raises `PRN` from `6` → **`12`** (safely under `PSTORAGE_CMD_QUEUE_SIZE = 18`) to roughly halve OTA time to **~4–5 min**.
+- Decoupled `fetchLatestRelease()` from `fetchLatestAppRelease()` by scanning recent non-draft/non-prerelease GitHub Releases so app-only releases (like `app-v2.2.4`) never hide the latest watch firmware release.
+- Updated `OtaProgressModal.kt` to show the active DFU speed profile badge and dynamic time estimate, and bumped Android version to **`v2.2.4`** (`versionCode = 20204`).
+
+---
+
 ## 2026-12-26 (Disable Accidental Long-Press Face Cycling — `v2.2.3`)
 ### Firmware (`prj.conf`, `gadgetbridge.h`, `watch_faces.c`)
 - Removed watch-face screen long-press cycling (`root_long_press_cb()` and `g_root` clickable/long-press listener) along with unused face-switch toast code (`face_names_upper`, `g_face_toast`, `g_face_toast_tmr`, `show_face_toast()`). Watch faces are now changed exclusively via on-watch **Faces & Style** or the Android companion app.

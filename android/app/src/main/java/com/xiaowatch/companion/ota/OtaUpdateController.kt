@@ -2,12 +2,18 @@ package com.xiaowatch.companion.ota
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import com.xiaowatch.companion.ble.BleWatchManager
@@ -46,6 +52,15 @@ enum class OtaStage {
     ERROR
 }
 
+data class DfuTransferProfile(
+    val requestMtu: Int?,
+    val prn: Int,
+    val prepareDelayMs: Long,
+    val highSpeed: Boolean,
+    val bootloaderVersion: String,
+    val summaryLabel: String
+)
+
 data class OtaUiState(
     val stage: OtaStage = OtaStage.IDLE,
     val installedVersion: String = "",
@@ -59,6 +74,8 @@ data class OtaUiState(
     val statusMessage: String = "",
     val errorMessage: String = "",
     val dfuTrace: List<String> = emptyList(),
+    val dfuHighSpeed: Boolean = false,
+    val dfuModeLabel: String = "",
     val checkedAtMs: Long = 0L
 ) {
     val isActive: Boolean
@@ -80,6 +97,35 @@ class OtaUpdateController(
     private val repo: FirmwareUpdateRepository,
     private val ble: BleWatchManager
 ) {
+    companion object {
+        fun selectDfuProfile(bootloaderVersion: String, pktHasWriteProp: Boolean): DfuTransferProfile {
+            val cleanVer = bootloaderVersion.trim()
+            val verSupportsFast = cleanVer.isNotBlank() &&
+                FirmwareUpdateRepository.compareSemver(cleanVer, "0.7.0") >= 0
+            val highSpeed = pktHasWriteProp || verSupportsFast
+            val verTag = if (cleanVer.isNotBlank()) "v$cleanVer" else if (highSpeed) "modern" else "v0.6.1"
+            return if (highSpeed) {
+                DfuTransferProfile(
+                    requestMtu = 247,
+                    prn = 6,
+                    prepareDelayMs = 200L,
+                    highSpeed = true,
+                    bootloaderVersion = cleanVer,
+                    summaryLabel = "High-Speed DFU ($verTag • 244 B/pkt)"
+                )
+            } else {
+                DfuTransferProfile(
+                    requestMtu = null,
+                    prn = 12,
+                    prepareDelayMs = 400L,
+                    highSpeed = false,
+                    bootloaderVersion = cleanVer,
+                    summaryLabel = "Legacy DFU ($verTag • 20 B/pkt)"
+                )
+            }
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(OtaUiState())
@@ -107,7 +153,14 @@ class OtaUpdateController(
         }
 
         override fun onDfuProcessStarting(deviceAddress: String) {
-            _state.update { it.copy(stage = OtaStage.FLASHING, flashPct = 0, statusMessage = "Starting transfer (~9–10 min)…") }
+            _state.update {
+                val msg = if (it.dfuHighSpeed) {
+                    "Starting fast transfer (~1 min)…"
+                } else {
+                    "Starting transfer (~4–5 min)…"
+                }
+                it.copy(stage = OtaStage.FLASHING, flashPct = 0, statusMessage = msg)
+            }
         }
 
         override fun onProgressChanged(
@@ -316,7 +369,9 @@ class OtaUpdateController(
                     overlayVisible = true,
                     statusMessage = "Downloading ${release.otaZipName}…",
                     errorMessage = "",
-                    dfuTrace = emptyList()
+                    dfuTrace = emptyList(),
+                    dfuHighSpeed = false,
+                    dfuModeLabel = ""
                 )
             }
 
@@ -368,36 +423,141 @@ class OtaUpdateController(
                 return@launch
             }
 
-            Log.i("XiaoWatchOta", "Found DFU target ${found.second} (${found.first}); starting DFU")
-            launchDfu(found.first, found.second, Uri.fromFile(zipFile))
+            Log.i("XiaoWatchOta", "Found DFU target ${found.second} (${found.first}); probing capabilities")
+            val profile = probeDfuCapabilities(found.first)
+            Log.i("XiaoWatchOta", "Selected profile: ${profile.summaryLabel} mtu=${profile.requestMtu} prn=${profile.prn}")
+            launchDfu(found.first, found.second, Uri.fromFile(zipFile), profile)
         }
     }
 
     fun flashLocalZip(dfuMac: String, dfuName: String, zipUri: Uri) {
-        launchDfu(dfuMac, dfuName, zipUri)
+        scope.launch {
+            val profile = probeDfuCapabilities(dfuMac)
+            launchDfu(dfuMac, dfuName, zipUri, profile)
+        }
     }
 
-    private fun launchDfu(dfuMac: String, dfuName: String, zipUri: Uri) {
-        Log.i("XiaoWatchOta", "Launching DFU for $dfuName ($dfuMac) disableMtuRequest=true PRN=6")
-        appendTrace("Launch DFU $dfuName ($dfuMac) mtu=off prn=6")
+    @SuppressLint("MissingPermission")
+    private suspend fun probeDfuCapabilities(dfuMac: String): DfuTransferProfile {
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            ?: return selectDfuProfile("", false)
+        val adapter = btManager.adapter ?: return selectDfuProfile("", false)
+        if (!ble.hasConnectPermission() || !adapter.isEnabled) {
+            return selectDfuProfile("", false)
+        }
+        val device = runCatching { adapter.getRemoteDevice(dfuMac) }.getOrNull()
+            ?: return selectDfuProfile("", false)
+
+        val done = CompletableDeferred<Pair<String, Boolean>>()
+        var probeGatt: BluetoothGatt? = null
+        var pktHasWrite = false
+
+        val callback = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    runCatching { gatt.discoverServices() }
+                        .onFailure { done.complete("" to false) }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    done.complete("" to pktHasWrite)
+                }
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    done.complete("" to false)
+                    return
+                }
+                val dfuSvc = gatt.getService(WatchProtocol.LEGACY_DFU_SERVICE_UUID)
+                val pktChar = dfuSvc?.getCharacteristic(WatchProtocol.LEGACY_DFU_PACKET_CHAR_UUID)
+                pktHasWrite = pktChar != null &&
+                    (pktChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+
+                val disSvc = gatt.getService(WatchProtocol.DIS_SERVICE_UUID)
+                val fwChar = disSvc?.getCharacteristic(WatchProtocol.DIS_FW_REV_CHAR_UUID)
+                if (fwChar != null) {
+                    val started = runCatching { gatt.readCharacteristic(fwChar) }.getOrDefault(false)
+                    if (!started) done.complete("" to pktHasWrite)
+                } else {
+                    done.complete("" to pktHasWrite)
+                }
+            }
+
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                value: ByteArray,
+                status: Int
+            ) {
+                val ver = if (status == BluetoothGatt.GATT_SUCCESS &&
+                    characteristic.uuid == WatchProtocol.DIS_FW_REV_CHAR_UUID
+                ) {
+                    String(value, Charsets.UTF_8).trim('\u0000', ' ', '\r', '\n')
+                } else ""
+                done.complete(ver to pktHasWrite)
+            }
+
+            @Deprecated("Deprecated in API 33")
+            @Suppress("DEPRECATION")
+            override fun onCharacteristicRead(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                val ver = if (status == BluetoothGatt.GATT_SUCCESS &&
+                    characteristic.uuid == WatchProtocol.DIS_FW_REV_CHAR_UUID
+                ) {
+                    characteristic.value?.let { String(it, Charsets.UTF_8).trim('\u0000', ' ', '\r', '\n') }.orEmpty()
+                } else ""
+                done.complete(ver to pktHasWrite)
+            }
+        }
+
+        return try {
+            probeGatt = runCatching {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            }.getOrNull()
+            val result = if (probeGatt != null) {
+                withTimeoutOrNull(3_500L) { done.await() }
+            } else null
+            selectDfuProfile(result?.first.orEmpty(), result?.second ?: false)
+        } catch (t: Throwable) {
+            Log.w("XiaoWatchOta", "Bootloader capability probe failed: ${t.message}")
+            selectDfuProfile("", false)
+        } finally {
+            runCatching { probeGatt?.disconnect() }
+            runCatching { probeGatt?.close() }
+            delay(450L)
+        }
+    }
+
+    private fun launchDfu(dfuMac: String, dfuName: String, zipUri: Uri, profile: DfuTransferProfile) {
+        val mtuDesc = profile.requestMtu?.toString() ?: "off"
+        Log.i("XiaoWatchOta", "Launching DFU for $dfuName ($dfuMac) mtu=$mtuDesc PRN=${profile.prn} delay=${profile.prepareDelayMs}ms")
+        appendTrace("Launch DFU $dfuName mtu=$mtuDesc prn=${profile.prn} (${profile.summaryLabel})")
         _state.update {
             it.copy(
                 stage = OtaStage.FLASHING,
                 flashPct = 0,
+                dfuHighSpeed = profile.highSpeed,
+                dfuModeLabel = profile.summaryLabel,
                 statusMessage = "Preparing upload to $dfuName…"
             )
         }
         DfuServiceInitiator.createDfuNotificationChannel(context)
-        dfuController = DfuServiceInitiator(dfuMac)
+        val initiator = DfuServiceInitiator(dfuMac)
             .setDeviceName(dfuName.ifBlank { "AdaDFU" })
-            .disableMtuRequest()
             .setKeepBond(false)
             .setPacketsReceiptNotificationsEnabled(true)
-            .setPacketsReceiptNotificationsValue(6)
-            .setPrepareDataObjectDelay(400L)
+            .setPacketsReceiptNotificationsValue(profile.prn)
+            .setPrepareDataObjectDelay(profile.prepareDelayMs)
             .setForeground(true)
             .setZip(zipUri)
-            .start(context, XiaoWatchDfuService::class.java)
+        if (profile.requestMtu != null) {
+            initiator.setMtu(profile.requestMtu)
+        } else {
+            initiator.disableMtuRequest()
+        }
+        dfuController = initiator.start(context, XiaoWatchDfuService::class.java)
     }
 
     fun abortOta() {

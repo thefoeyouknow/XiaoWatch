@@ -14,7 +14,10 @@ object WatchProtocol {
     val NUS_TX_CHAR_UUID: UUID = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e") // Watch -> Phone (Notify)
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     val LEGACY_DFU_SERVICE_UUID: UUID = UUID.fromString("00001530-1212-efde-1523-785feabcd123")
+    val LEGACY_DFU_PACKET_CHAR_UUID: UUID = UUID.fromString("00001532-1212-efde-1523-785feabcd123")
     val SECURE_DFU_SERVICE_UUID: UUID = UUID.fromString("0000fe59-0000-1000-8000-00805f9b34fb")
+    val DIS_SERVICE_UUID: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+    val DIS_FW_REV_CHAR_UUID: UUID = UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb")
 
     const val DEFAULT_DEVICE_NAME = "Bangle.js XiaoWatch"
     const val MAX_CAL_EVENTS = 16
