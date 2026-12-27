@@ -107,7 +107,7 @@ SYS_INIT(xw_console_early_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT
  * Persisted NVS Configuration (subtree "xw", key "xw/cfg")
  * ============================================================================ */
 #define XW_CFG_MAGIC    0x58574346UL /* "XWCF" */
-#define XW_CFG_VERSION  2U
+#define XW_CFG_VERSION  3U
 #define XW_STEPS_MAGIC  0x58575354UL /* "XWST" */
 #define XW_STEPS_VER    1U
 
@@ -127,8 +127,11 @@ typedef struct __packed {
     uint8_t  accent_theme;      /* 0..4 */
     int8_t   dual_tz_offset_h;  /* -12..+12 */
     uint8_t  night_red_mode;    /* 0=Off, 1=Auto, 2=On */
+    /* v3 Desk / Nightstand Mode (backward-compatible with v1 & v2 length) */
+    uint8_t  desk_mode;         /* 0=Off, 1=Nightstand, 2=Always-On */
 } xw_persisted_cfg_t;
 #define XW_CFG_V1_SIZE  offsetof(xw_persisted_cfg_t, accent_theme)
+#define XW_CFG_V2_SIZE  offsetof(xw_persisted_cfg_t, desk_mode)
 
 typedef struct {
     uint32_t magic;
@@ -222,13 +225,17 @@ static K_WORK_DELAYABLE_DEFINE(ota_dfu_reboot_work, ota_dfu_reboot_work_fn);
  * ============================================================================ */
 static int xw_settings_set(const char *name, size_t len,
                            settings_read_cb read_cb, void *cb_arg) {
-    if (strcmp(name, "cfg") == 0 && (len == sizeof(xw_persisted_cfg_t) || len == XW_CFG_V1_SIZE)) {
+    if (strcmp(name, "cfg") == 0 &&
+        (len == sizeof(xw_persisted_cfg_t) || len == XW_CFG_V2_SIZE || len == XW_CFG_V1_SIZE)) {
         xw_persisted_cfg_t tmp;
         memset(&tmp, 0, sizeof(tmp));
         ssize_t rc = read_cb(cb_arg, &tmp, len);
         if (rc == (ssize_t)len &&
             tmp.magic == XW_CFG_MAGIC &&
-            (tmp.version == XW_CFG_VERSION || tmp.version == 1U)) {
+            (tmp.version == XW_CFG_VERSION || tmp.version == 2U || tmp.version == 1U)) {
+            if (len < sizeof(xw_persisted_cfg_t)) {
+                tmp.desk_mode = 1U;
+            }
             loaded_cfg = tmp;
             cfg_loaded = true;
             return 0;
@@ -312,6 +319,7 @@ static void build_cfg_from_state(xw_persisted_cfg_t *out, slot_mode_t mode_overr
     out->accent_theme = s.accent_theme;
     out->dual_tz_offset_h = s.dual_tz_offset_h;
     out->night_red_mode = s.night_red_mode;
+    out->desk_mode = s.desk_mode;
 }
 
 static int save_cfg_now(slot_mode_t mode_to_save) {
@@ -768,6 +776,7 @@ int slot_mode_init(void) {
         ws_restore_style(loaded_cfg.accent_theme,
                          loaded_cfg.dual_tz_offset_h,
                          loaded_cfg.night_red_mode);
+        ws_restore_desk_mode(loaded_cfg.desk_mode);
         usonic_set_alert_mode((usonic_alert_mode_t)ws_get_alert_mode());
         LOG_INF("[Slot] Loaded NVS config: mode=%s, face=%u, bl=%u%%, to=%us, alert=%u",
                 active_mode == SLOT_MODE_USONIC_SD ? "uSonicSD" : "SD+USB",

@@ -221,6 +221,7 @@ object WatchProtocol {
         patch.wristWakeEn?.let { sb.append(""","wrist":${if (it) 1 else 0}""") }
         patch.alertMode?.let { sb.append(""","alert":$it""") }
         patch.stepGoal?.let { sb.append(""","goal":$it""") }
+        patch.deskMode?.let { sb.append(""","desk":$it""") }
         sb.append("}\n")
         return sb.toString()
     }
@@ -294,7 +295,8 @@ object WatchProtocol {
                         alertMode = json.optInt("alert", 0),
                         stepGoal = json.optInt("goal", 8000),
                         slotMode = json.optInt("slot", 0),
-                        xwVersion = json.optString("ver", "")
+                        xwVersion = json.optString("ver", ""),
+                        deskMode = json.optInt("desk", 1).coerceIn(0, 2)
                     )
                 )
                 "xw_alm" -> WatchEvent.WatchAlarmEvent(
@@ -344,7 +346,8 @@ data class WatchConfig(
     val alertMode: Int = 0,         // 0=Both, 1=Vibe, 2=Mute
     val stepGoal: Int = 8000,
     val slotMode: Int = 0,          // 0=SD+USB, 1=uSonicSD
-    val xwVersion: String = ""
+    val xwVersion: String = "",
+    val deskMode: Int = 1           // 0=Off, 1=Nightstand, 2=Always-On
 )
 
 data class WatchConfigPatch(
@@ -357,7 +360,8 @@ data class WatchConfigPatch(
     val timeFormat12h: Boolean? = null,
     val wristWakeEn: Boolean? = null,
     val alertMode: Int? = null,
-    val stepGoal: Int? = null
+    val stepGoal: Int? = null,
+    val deskMode: Int? = null
 )
 
 data class WatchAlarm(

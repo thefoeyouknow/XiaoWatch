@@ -131,14 +131,28 @@ class WatchProtocolTest {
 
     @Test
     fun buildCfgSet_serializesOnlyPatchedFields() {
-        val line = WatchProtocol.buildCfgSet(WatchConfigPatch(accentTheme = 2, dualTzOffsetH = -1, timeFormat12h = false))
+        val line = WatchProtocol.buildCfgSet(WatchConfigPatch(accentTheme = 2, dualTzOffsetH = -1, timeFormat12h = false, deskMode = 2))
         val json = JSONObject(line.trim())
         assertEquals("xw_cfg_set", json.getString("t"))
         assertEquals(2, json.getInt("accent"))
         assertEquals(-1, json.getInt("dual_tz"))
         assertEquals(0, json.getInt("h12"))
+        assertEquals(2, json.getInt("desk"))
         assertFalse(json.has("face"))
         assertFalse(json.has("bri"))
+    }
+
+    @Test
+    fun parseLine_handlesDeskModeAndDefaultsForLegacyFw() {
+        val modern = WatchProtocol.parseLine(
+            "{\"t\":\"xw_cfg\",\"ver\":\"2.2.6\",\"face\":0,\"accent\":0,\"night_red\":0,\"dual_tz\":0,\"bri\":75,\"to\":15,\"h12\":1,\"wrist\":1,\"alert\":0,\"goal\":10000,\"slot\":0,\"desk\":2} "
+        ) as WatchEvent.WatchConfigEvent
+        assertEquals(2, modern.config.deskMode)
+
+        val legacy = WatchProtocol.parseLine(
+            "{\"t\":\"xw_cfg\",\"ver\":\"2.2.5\",\"face\":0,\"accent\":0,\"night_red\":0,\"dual_tz\":0,\"bri\":75,\"to\":15,\"h12\":1,\"wrist\":1,\"alert\":0,\"goal\":10000,\"slot\":0} "
+        ) as WatchEvent.WatchConfigEvent
+        assertEquals(1, legacy.config.deskMode)
     }
 
     @Test

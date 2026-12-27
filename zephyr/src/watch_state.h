@@ -46,6 +46,7 @@ typedef struct {
     uint8_t accent_theme;       /* 0=Cyan, 1=Amber, 2=Emerald, 3=Crimson, 4=Ice */
     int8_t dual_tz_offset_h;    /* Secondary travel clock offset (-12..+12, 0=Off) */
     uint8_t night_red_mode;     /* 0=Off, 1=Auto (22:30-06:30), 2=On */
+    uint8_t desk_mode;          /* 0=Off, 1=Nightstand (default), 2=Always-On */
 } watch_state_t;
 
 void ws_get(watch_state_t *out);
@@ -92,6 +93,9 @@ void ws_set_dual_tz_offset_h(int8_t offset_h);
 uint8_t ws_get_night_red_mode(void);
 void ws_set_night_red_mode(uint8_t mode);
 bool ws_is_night_red_active(const watch_state_t *s);
+uint8_t ws_get_desk_mode(void);
+void ws_set_desk_mode(uint8_t mode);
+void ws_restore_desk_mode(uint8_t mode);
 
 /* Boot-time restore from NVS (does not re-trigger NVS save) */
 void ws_restore_persisted(uint8_t slot_mode, uint8_t watch_face,

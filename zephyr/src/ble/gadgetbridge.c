@@ -283,17 +283,17 @@ static void handle_gb_json(const char *json) {
         usonic_play_pattern(USONIC_PAT_FIND);
     } else if (strcmp(type, "xw_cfg_get") == 0) {
         watch_state_t s;
-        char buf[216];
+        char buf[240];
         ws_get(&s);
         int len = snprintf(buf, sizeof(buf),
                            "{\"t\":\"xw_cfg\",\"ver\":\"%s\",\"face\":%u,\"accent\":%u,\"night_red\":%u,"
                            "\"dual_tz\":%d,\"bri\":%u,\"to\":%u,\"h12\":%d,\"wrist\":%d,"
-                           "\"alert\":%u,\"goal\":%u,\"slot\":%u} \n",
+                           "\"alert\":%u,\"goal\":%u,\"slot\":%u,\"desk\":%u} \n",
                            XW_FW_VERSION, s.watch_face, s.accent_theme, s.night_red_mode,
                            (int)s.dual_tz_offset_h, s.brightness_pct,
                            (unsigned)s.sleep_timeout_sec, s.time_format_12h ? 1 : 0,
                            s.wrist_wake_en ? 1 : 0, s.alert_mode,
-                           (unsigned)s.step_goal, s.slot_mode);
+                           (unsigned)s.step_goal, s.slot_mode, s.desk_mode);
         if (len > 0) {
             (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
         }
@@ -340,22 +340,26 @@ static void handle_gb_json(const char *json) {
             ws_set_step_goal((uint32_t)v);
             changed = true;
         }
+        if (get_json_int(json, "desk", &v) && v >= 0 && v <= 2) {
+            ws_set_desk_mode((uint8_t)v);
+            changed = true;
+        }
         if (changed) {
             slot_mode_schedule_save();
             ws_activity_tagged("ble_cfg");
         }
         watch_state_t s;
-        char buf[216];
+        char buf[240];
         ws_get(&s);
         int len = snprintf(buf, sizeof(buf),
                            "{\"t\":\"xw_cfg\",\"ver\":\"%s\",\"face\":%u,\"accent\":%u,\"night_red\":%u,"
                            "\"dual_tz\":%d,\"bri\":%u,\"to\":%u,\"h12\":%d,\"wrist\":%d,"
-                           "\"alert\":%u,\"goal\":%u,\"slot\":%u} \n",
+                           "\"alert\":%u,\"goal\":%u,\"slot\":%u,\"desk\":%u} \n",
                            XW_FW_VERSION, s.watch_face, s.accent_theme, s.night_red_mode,
                            (int)s.dual_tz_offset_h, s.brightness_pct,
                            (unsigned)s.sleep_timeout_sec, s.time_format_12h ? 1 : 0,
                            s.wrist_wake_en ? 1 : 0, s.alert_mode,
-                           (unsigned)s.step_goal, s.slot_mode);
+                           (unsigned)s.step_goal, s.slot_mode, s.desk_mode);
         if (len > 0) {
             (void)ble_nus_send((const uint8_t *)buf, (size_t)len);
         }

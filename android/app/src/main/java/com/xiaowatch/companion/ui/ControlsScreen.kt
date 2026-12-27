@@ -215,6 +215,17 @@ fun ControlsScreen(vm: MainViewModel) {
                     }
                 }
 
+                Text("Desk / Nightstand Mode (On USB)", style = MaterialTheme.typography.labelSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Off", "Nightstand", "Always-On").forEachIndexed { idx, label ->
+                        FilterChip(
+                            selected = cfg.deskMode == idx,
+                            onClick = { vm.patchWatchConfig(WatchConfigPatch(deskMode = idx)) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

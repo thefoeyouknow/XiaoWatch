@@ -149,8 +149,18 @@ static void backlight_init(void) {
     }
 }
 
-static uint8_t compute_effective_brightness(const watch_state_t *s) {
+static uint8_t compute_effective_brightness(const watch_state_t *s, bool desk_active) {
     uint8_t target = s->brightness_pct;
+    if (desk_active) {
+        uint8_t desk_bl = 20U;
+        if (s->time_valid) {
+            int mins = s->time.tm_hour * 60 + s->time.tm_min;
+            if (mins >= (22 * 60 + 30) || mins < (6 * 60 + 30)) {
+                desk_bl = 15U;
+            }
+        }
+        return (desk_bl < target) ? desk_bl : target;
+    }
     /* Night-time auto-dim (22:30 - 06:30): cap at 25% unless user explicitly chose 100% max */
     if (s->time_valid && target <= 75U && target > 25U) {
         int mins = s->time.tm_hour * 60 + s->time.tm_min;
@@ -244,6 +254,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
     int last_day = -1;
     int last_batt = -1;
     bool last_charging = false;
+    bool last_vbus = slot_mode_usb_vbus_active();
+    uint8_t last_desk_mode = ws_get_desk_mode();
     uint32_t last_steps = 0xFFFFFFFF;
     uint32_t last_goal = 0;
     bool last_ble = false;
@@ -345,6 +357,33 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         watch_state_t s;
         ws_get(&s);
 
+        /* Fast <100 ms USB 5V VBUS tracking for Desk / Nightstand Mode */
+        bool vbus_now = slot_mode_usb_vbus_active();
+        if (vbus_now && !last_vbus) {
+            ui_desk_clear_dismissed();
+            if (s.desk_mode > 0U) {
+                ui_desk_show();
+            }
+        } else if (!vbus_now && last_vbus) {
+            ui_desk_hide();
+            ui_desk_clear_dismissed();
+            ui_hide_charging_status();
+        }
+        if (s.desk_mode != last_desk_mode) {
+            last_desk_mode = s.desk_mode;
+            if (s.desk_mode == 0U) {
+                ui_desk_hide();
+            } else if (vbus_now) {
+                ui_desk_clear_dismissed();
+                ui_desk_show();
+            }
+        }
+        last_vbus = vbus_now;
+        if (ui_desk_is_active() && (!vbus_now || s.desk_mode == 0U)) {
+            ui_desk_hide();
+        }
+        bool desk_keep_awake = ui_desk_is_active() && (s.desk_mode == 2U);
+
         /* Compute idle / pre-sleep dim state ahead of backlight update */
         uint32_t timeout_sec = s.sleep_timeout_sec;
         int64_t last_act = ws_last_activity_ms();
@@ -354,11 +393,12 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
         uint32_t eff_timeout_sec = (quick_glance && timeout_sec > 6U) ? 6U : timeout_sec;
         int64_t idle_time = k_uptime_get() - last_act;
         bool pre_dim_now = (timeout_sec >= 10U && !quick_glance && !alm_ring && !tmr_ring && !call_ring &&
+                            !desk_keep_awake &&
                             idle_time >= ((int64_t)(eff_timeout_sec - 2U) * 1000LL) &&
                             idle_time < ((int64_t)eff_timeout_sec * 1000LL));
 
         if (!ui_is_sliding()) {
-            uint8_t eff_bl = compute_effective_brightness(&s);
+            uint8_t eff_bl = compute_effective_brightness(&s, ui_desk_is_active());
             if (pre_dim_now) {
                 uint8_t dim_bl = (eff_bl > 18U) ? 18U : ((eff_bl > 10U) ? 10U : eff_bl);
                 if (!pre_dim_active) {
@@ -420,12 +460,16 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 last_batt = s.batt_pct;
                 last_charging = s.charging;
                 ui_update_battery(s.batt_pct, s.charging);
-                if (!was_boot && !was_chg && s.charging) {
+                if (!was_boot && !was_chg && s.charging && s.desk_mode == 0U) {
                     bool full = (s.batt_pct >= 98U && !battery_is_charging());
                     ui_show_charging_status(s.batt_pct, s.batt_mv, full);
                 } else if (!was_boot && was_chg && !s.charging) {
                     ui_hide_charging_status();
                 }
+            }
+
+            if (ui_desk_is_active()) {
+                ui_desk_update();
             }
 
             if (s.steps != last_steps || s.step_goal != last_goal) {
@@ -448,8 +492,8 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
             ui_draw_active_photo(display_dev);
         }
 
-        /* Check Sleep Inactivity (configurable timeout; suppressed while alarm, timer, or call is ringing) */
-        if (timeout_sec > 0 && !alm_ring && !tmr_ring && !call_ring) {
+        /* Check Sleep Inactivity (configurable timeout; suppressed while alarm, timer, call, or Always-On Desk Mode) */
+        if (timeout_sec > 0 && !alm_ring && !tmr_ring && !call_ring && !desk_keep_awake) {
             if (idle_time >= ((int64_t)eff_timeout_sec * 1000)) {
                 bool untouched_imu_sleep = last_wake_was_imu && quick_glance;
                 bool had_touch_pts = ui_consume_touch_had_pts();
@@ -724,6 +768,17 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 if (last_sleep_sec >= 60U && !alarms_is_ringing() && !ui_timer_is_ringing() && !wake_call_ring) {
                     ui_return_home_instant();
                 }
+                bool wake_vbus = slot_mode_usb_vbus_active();
+                last_vbus = wake_vbus;
+                last_desk_mode = wake_s.desk_mode;
+                if (wake_vbus && wake_s.desk_mode > 0U &&
+                    !alarms_is_ringing() && !ui_timer_is_ringing() && !wake_call_ring) {
+                    ui_desk_clear_dismissed();
+                    ui_desk_show();
+                } else if (!wake_vbus || wake_s.desk_mode == 0U) {
+                    ui_desk_hide();
+                    ui_desk_clear_dismissed();
+                }
                 lv_obj_invalidate(lv_scr_act());
                 lv_refr_now(NULL);
                 wait_for_lvgl_flush_idle();
@@ -739,7 +794,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                         LOG_ERR("[Power] Display unblank failed (%d)", b_err);
                     }
                 }
-                uint8_t wake_bl = compute_effective_brightness(&wake_s);
+                uint8_t wake_bl = compute_effective_brightness(&wake_s, ui_desk_is_active());
                 backlight_ramp_to(wake_bl, 140);
                 /* Start glance timer right as the screen becomes visible; any later touch extends it */
                 ws_activity();

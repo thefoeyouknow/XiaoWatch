@@ -4,6 +4,22 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-26 (Desk / Nightstand Charging Mode — `v2.2.6`)
+### Firmware (`prj.conf`, `gadgetbridge.h/.c`, `watch_state.h/.c`, `slot_mode.c`, `ui.h/.c`, `main.c`)
+- Added **Desk / Nightstand Mode** while charging on USB, gated on hardware-certain 5V `VBUS` detection (`slot_mode_usb_vbus_active()` / `VBUSDETECT`) polled in the UI loop for **`<100 ms`** instant entry on plug-in and instant exit on unplug.
+- **3 selectable modes (persisted in NVS `xw/cfg` v3, with automatic v1/v2 → Nightstand default migration):** `0 = Off` (retains 3.5 s plug-in splash), `1 = Nightstand` (default; dims & sleeps per timeout, wakes directly into Desk Mode on tap/nudge), and `2 = Always-On` (keeps display awake while plugged in).
+- **Minimal high-contrast Desk Mode UI (`lv_layer_top()`):** reuses existing `font_din_58` numeric font (zero extra Flash) for a giant centered `HH:MM` clock, 228×228 270° charging arc (cyan charging / emerald >=98% full / crimson in Night Red), top `⚡ <pct>%` / `⚡ FULL` readout, date + AM/PM line, soonest armed alarm pill (`alarms_get`), and `"Tap for watch"` hint. Moves behind priority modals (call, alarm, timer, notification, OTA) automatically.
+- **Nightstand backlight cap:** softly dims Desk Mode to **20%** daytime / **15%** during `22:30-06:30`.
+- Extended `xw_cfg` / `xw_cfg_set` BLE JSON protocol with `"desk":0..2` (fully backward-compatible with Gadgetbridge).
+- Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.6`**.
+
+### Android Companion App (`build.gradle.kts`, `WatchProtocol.kt`, `ControlsScreen.kt`, `WatchProtocolTest.kt`)
+- Added **Desk / Nightstand Mode (On USB)** 3-chip selector (`Off`, `Nightstand`, `Always-On`) directly under Night Red Mode in the **Controls** tab.
+- Extended `WatchConfig` / `WatchConfigPatch` / `WatchProtocol` with `"desk"` serialization and parsing (defaulting to `1` for older firmware), with unit test coverage.
+- Bumped Android version to **`v2.2.6`** (`versionCode = 20206`).
+
+---
+
 ## 2026-12-26 (Notification Sync, Clear All, Charging Polish & FW Badge — `v2.2.5`)
 ### Firmware (`prj.conf`, `gadgetbridge.h`, `ui.h/.c`, `main.c`)
 - Updated watch pre-OTA splash copy from `"Takes ~10 minutes."` → **`"Takes ~1-5 minutes."`**.

@@ -34,6 +34,8 @@
 #include "sensors/imu.h"
 #include "sensors/max30102.h"
 
+extern const lv_font_t font_din_58;
+
 LOG_MODULE_REGISTER(ui, LOG_LEVEL_INF);
 
 /* Direct Hardware CST816S specs from Devicetree */
@@ -541,6 +543,25 @@ static lv_obj_t *g_chg_kicker = NULL;
 static lv_obj_t *g_chg_pct_lbl = NULL;
 static lv_obj_t *g_chg_mv_lbl = NULL;
 static lv_timer_t *g_chg_tmr = NULL;
+/* Desk / Nightstand Charging Mode Overlay (below priority modals on lv_layer_top) */
+static lv_obj_t *g_desk_modal = NULL;
+static lv_obj_t *g_desk_arc = NULL;
+static lv_obj_t *g_desk_chg_lbl = NULL;
+static lv_obj_t *g_desk_time_lbl = NULL;
+static lv_obj_t *g_desk_date_lbl = NULL;
+static lv_obj_t *g_desk_alm_pill = NULL;
+static lv_obj_t *g_desk_alm_lbl = NULL;
+static lv_obj_t *g_desk_hint_lbl = NULL;
+static bool      g_desk_dismissed = false;
+static int       g_desk_last_min = -1;
+static int       g_desk_last_hour = -1;
+static int       g_desk_last_day = -1;
+static int       g_desk_last_pct = -1;
+static int       g_desk_last_full = -1;
+static int       g_desk_last_nred = -1;
+static int       g_desk_last_h12 = -1;
+static int       g_desk_last_tvalid = -1;
+static uint32_t  g_desk_last_alm_gen = 0xFFFFFFFFU;
 static lv_obj_t *g_call_modal = NULL;
 static lv_obj_t *g_alarm_modal = NULL;
 static lv_obj_t *g_timer_modal = NULL;
@@ -783,7 +804,8 @@ void ui_return_home_instant(void) {
 
 bool ui_is_photo_active(void) {
     return (g_active_applet == APPLET_PHOTOS && g_photo_showing_img &&
-            notif_modal == NULL && g_call_modal == NULL && g_alarm_modal == NULL);
+            notif_modal == NULL && g_call_modal == NULL && g_alarm_modal == NULL &&
+            g_desk_modal == NULL);
 }
 
 bool ui_consume_photo_draw_req(void) {
@@ -965,7 +987,7 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
             gesture_active = true;
             /* On the App Launcher wheel or full-bleed SD Photo viewer, handle taps on verified lift */
             if (notif_modal == NULL && g_call_modal == NULL && g_alarm_modal == NULL &&
-                g_timer_modal == NULL && g_cal_modal == NULL &&
+                g_timer_modal == NULL && g_cal_modal == NULL && g_desk_modal == NULL &&
                 ((g_current_tile == tile_right && g_applet_screen == NULL && ty < 194) ||
                  (g_active_applet == APPLET_PHOTOS && g_photo_showing_img))) {
                 data->state = LV_INDEV_STATE_RELEASED;
@@ -1008,7 +1030,7 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
         }
 
         if (notif_modal != NULL || g_call_modal != NULL || g_alarm_modal != NULL ||
-            g_timer_modal != NULL || g_cal_modal != NULL) {
+            g_timer_modal != NULL || g_cal_modal != NULL || g_desk_modal != NULL) {
             data->state = LV_INDEV_STATE_PRESSED;
             return;
         }
@@ -1113,7 +1135,8 @@ static void my_touchpad_read(lv_indev_drv_t *drv, lv_indev_data_t *data) {
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
         if (gesture_active && notif_modal == NULL && g_call_modal == NULL &&
-            g_alarm_modal == NULL && g_timer_modal == NULL && g_cal_modal == NULL) {
+            g_alarm_modal == NULL && g_timer_modal == NULL && g_cal_modal == NULL &&
+            g_desk_modal == NULL) {
             int64_t dt_ms = now_ms - gesture_start_ms;
             /* Fast flick (>= 18 px in < 220 ms) or deliberate drag (>= 42 px) commits transition */
             int16_t commit_px = (dt_ms < 220) ? 18 : 42;
@@ -7182,6 +7205,301 @@ void ui_show_charging_status(uint8_t pct, uint16_t mv, bool full) {
 }
 
 /* ============================================================================== */
+/* DESK / NIGHTSTAND CHARGING MODE (Minimal dimmed clock + charging arc + alarm)  */
+/* ============================================================================== */
+bool ui_desk_is_active(void) {
+    return (g_desk_modal != NULL);
+}
+
+bool ui_desk_was_dismissed(void) {
+    return g_desk_dismissed;
+}
+
+void ui_desk_clear_dismissed(void) {
+    g_desk_dismissed = false;
+}
+
+void ui_desk_hide(void) {
+    if (g_desk_modal) {
+        lv_obj_del(g_desk_modal);
+        g_desk_modal = NULL;
+    }
+    g_desk_arc = NULL;
+    g_desk_chg_lbl = NULL;
+    g_desk_time_lbl = NULL;
+    g_desk_date_lbl = NULL;
+    g_desk_alm_pill = NULL;
+    g_desk_alm_lbl = NULL;
+    g_desk_hint_lbl = NULL;
+    if (g_active_applet == APPLET_PHOTOS && g_photo_showing_img) {
+        g_photo_redraw_req = true;
+    }
+}
+
+static void desk_modal_tap_cb(lv_event_t *e) {
+    ARG_UNUSED(e);
+    usonic_play_pattern(USONIC_PAT_CLICK);
+    g_desk_dismissed = true;
+    ui_desk_hide();
+    ws_activity_tagged("desk_tap");
+}
+
+void ui_desk_update(void) {
+    if (!g_desk_modal) {
+        return;
+    }
+
+    static const char *const k_dow[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+    static const char *const k_mon[12] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                           "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+
+    watch_state_t s;
+    ws_get(&s);
+    int full = (s.batt_pct >= 98U && !battery_is_charging()) ? 1 : 0;
+    int nred = ws_is_night_red_active(&s) ? 1 : 0;
+    int h12 = s.time_format_12h ? 1 : 0;
+    int tvalid = s.time_valid ? 1 : 0;
+    int hour = tvalid ? s.time.tm_hour : -1;
+    int min = tvalid ? s.time.tm_min : -1;
+    int day = tvalid ? s.time.tm_mday : -1;
+    int pct = (s.batt_pct > 100U) ? 100 : (int)s.batt_pct;
+    uint32_t ag = alarms_get_gen();
+
+    if (hour == g_desk_last_hour && min == g_desk_last_min &&
+        day == g_desk_last_day && pct == g_desk_last_pct &&
+        full == g_desk_last_full && nred == g_desk_last_nred &&
+        h12 == g_desk_last_h12 && tvalid == g_desk_last_tvalid &&
+        ag == g_desk_last_alm_gen) {
+        return;
+    }
+
+    g_desk_last_hour = hour;
+    g_desk_last_min = min;
+    g_desk_last_day = day;
+    g_desk_last_pct = pct;
+    g_desk_last_full = full;
+    g_desk_last_nred = nred;
+    g_desk_last_h12 = h12;
+    g_desk_last_tvalid = tvalid;
+    g_desk_last_alm_gen = ag;
+
+    lv_color_t bg_col, track_col, accent_col, time_col, date_col, hint_col;
+    lv_color_t alm_bg, alm_bdr, alm_txt;
+    if (nred) {
+        bg_col     = lv_color_hex(0x080101);
+        track_col  = lv_color_hex(0x240808);
+        accent_col = lv_color_hex(0xFF2828);
+        time_col   = lv_color_hex(0xFF3B3B);
+        date_col   = lv_color_hex(0xB83232);
+        hint_col   = lv_color_hex(0x7A2020);
+        alm_bg     = lv_color_hex(0x1C0606);
+        alm_bdr    = lv_color_hex(0x992020);
+        alm_txt    = lv_color_hex(0xFF5252);
+    } else if (full) {
+        bg_col     = lv_color_hex(0x030E08);
+        track_col  = lv_color_hex(0x10241A);
+        accent_col = lv_color_hex(0x00E676);
+        time_col   = lv_color_white();
+        date_col   = lv_color_hex(0x8FA4C2);
+        hint_col   = lv_color_hex(0x4B5E78);
+        alm_bg     = lv_color_hex(0x0B1E18);
+        alm_bdr    = lv_color_hex(0x00E676);
+        alm_txt    = lv_color_hex(0x80F0B8);
+    } else {
+        bg_col     = lv_color_hex(0x02060C);
+        track_col  = lv_color_hex(0x101C2E);
+        accent_col = lv_color_hex(0x00E5FF);
+        time_col   = lv_color_white();
+        date_col   = lv_color_hex(0x8FA4C2);
+        hint_col   = lv_color_hex(0x4B5E78);
+        alm_bg     = lv_color_hex(0x0A1628);
+        alm_bdr    = lv_color_hex(0x00E5FF);
+        alm_txt    = lv_color_hex(0x80D8FF);
+    }
+
+    lv_obj_set_style_bg_color(g_desk_modal, bg_col, 0);
+
+    if (g_desk_arc) {
+        lv_obj_set_style_arc_color(g_desk_arc, track_col, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(g_desk_arc, accent_col, LV_PART_INDICATOR);
+        lv_arc_set_value(g_desk_arc, pct);
+    }
+
+    if (g_desk_chg_lbl) {
+        char cbuf[24];
+        if (full) {
+            snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " FULL");
+        } else {
+            snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " %d%%", pct);
+        }
+        lv_obj_set_style_text_color(g_desk_chg_lbl, accent_col, 0);
+        lv_label_set_text(g_desk_chg_lbl, cbuf);
+    }
+
+    if (g_desk_time_lbl) {
+        lv_obj_set_style_text_color(g_desk_time_lbl, time_col, 0);
+        if (tvalid) {
+            int disp_h = hour;
+            char tbuf[12];
+            if (h12) {
+                disp_h = hour % 12;
+                if (disp_h == 0) disp_h = 12;
+                snprintf(tbuf, sizeof(tbuf), "%d:%02d", disp_h, min);
+            } else {
+                snprintf(tbuf, sizeof(tbuf), "%02d:%02d", hour, min);
+            }
+            lv_obj_set_style_text_font(g_desk_time_lbl, &font_din_58, 0);
+            lv_label_set_text(g_desk_time_lbl, tbuf);
+        } else {
+            lv_obj_set_style_text_font(g_desk_time_lbl, &lv_font_montserrat_28, 0);
+            lv_label_set_text(g_desk_time_lbl, "--:--");
+        }
+        lv_obj_align(g_desk_time_lbl, LV_ALIGN_CENTER, 0, -14);
+    }
+
+    if (g_desk_date_lbl) {
+        lv_obj_set_style_text_color(g_desk_date_lbl, date_col, 0);
+        if (tvalid) {
+            const char *dow = k_dow[(s.time.tm_wday >= 0 && s.time.tm_wday < 7) ? s.time.tm_wday : 0];
+            const char *mon = k_mon[(s.time.tm_mon >= 0 && s.time.tm_mon < 12) ? s.time.tm_mon : 0];
+            char dbuf[32];
+            if (h12) {
+                snprintf(dbuf, sizeof(dbuf), "%s  %s %d  |  %s",
+                         dow, mon, s.time.tm_mday, (hour >= 12) ? "PM" : "AM");
+            } else {
+                snprintf(dbuf, sizeof(dbuf), "%s  %s %d", dow, mon, s.time.tm_mday);
+            }
+            lv_label_set_text(g_desk_date_lbl, dbuf);
+        } else {
+            lv_label_set_text(g_desk_date_lbl, "SYNC TIME");
+        }
+    }
+
+    if (g_desk_alm_pill && g_desk_alm_lbl) {
+        bool found = false;
+        int best_delta = 2000;
+        uint8_t best_h = 0, best_m = 0;
+        int now_mins = tvalid ? (hour * 60 + min) : 0;
+        for (uint8_t i = 0; i < ALARM_COUNT; i++) {
+            xw_alarm_t a;
+            alarms_get(i, &a);
+            if (!a.enabled) continue;
+            int am = (int)a.hour * 60 + (int)a.min;
+            int delta = am - now_mins;
+            if (delta <= 0) delta += 1440;
+            if (!found || delta < best_delta) {
+                found = true;
+                best_delta = delta;
+                best_h = a.hour;
+                best_m = a.min;
+            }
+        }
+        if (found) {
+            char abuf[24];
+            if (h12) {
+                int ah = best_h % 12;
+                if (ah == 0) ah = 12;
+                snprintf(abuf, sizeof(abuf), LV_SYMBOL_BELL " %d:%02d %s",
+                         ah, (int)best_m, (best_h >= 12) ? "PM" : "AM");
+            } else {
+                snprintf(abuf, sizeof(abuf), LV_SYMBOL_BELL " %02d:%02d",
+                         (int)best_h, (int)best_m);
+            }
+            lv_obj_set_style_bg_color(g_desk_alm_pill, alm_bg, 0);
+            lv_obj_set_style_border_color(g_desk_alm_pill, alm_bdr, 0);
+            lv_obj_set_style_text_color(g_desk_alm_lbl, alm_txt, 0);
+            lv_label_set_text(g_desk_alm_lbl, abuf);
+            lv_obj_clear_flag(g_desk_alm_pill, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(g_desk_alm_pill, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (g_desk_hint_lbl) {
+        lv_obj_set_style_text_color(g_desk_hint_lbl, hint_col, 0);
+    }
+}
+
+void ui_desk_show(void) {
+    ui_hide_charging_status();
+    if (g_desk_modal) {
+        ui_desk_update();
+        return;
+    }
+
+    g_desk_modal = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(g_desk_modal, 240, 240);
+    lv_obj_set_pos(g_desk_modal, 0, 0);
+    lv_obj_set_style_bg_color(g_desk_modal, lv_color_hex(0x02060C), 0);
+    lv_obj_set_style_bg_opa(g_desk_modal, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(g_desk_modal, 0, 0);
+    lv_obj_set_style_radius(g_desk_modal, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_desk_modal, 0, 0);
+    lv_obj_clear_flag(g_desk_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(g_desk_modal, desk_modal_tap_cb, LV_EVENT_CLICKED, NULL);
+    /* Keep Desk Mode below priority modals (call, alarm, timer, notification, OTA) */
+    lv_obj_move_background(g_desk_modal);
+
+    g_desk_arc = lv_arc_create(g_desk_modal);
+    lv_obj_set_size(g_desk_arc, 228, 228);
+    lv_obj_center(g_desk_arc);
+    lv_arc_set_bg_angles(g_desk_arc, 135, 45);
+    lv_arc_set_range(g_desk_arc, 0, 100);
+    lv_arc_set_value(g_desk_arc, 0);
+    lv_obj_remove_style(g_desk_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(g_desk_arc, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_desk_arc, 6, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(g_desk_arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(g_desk_arc, true, LV_PART_INDICATOR);
+    lv_obj_clear_flag(g_desk_arc, LV_OBJ_FLAG_CLICKABLE);
+
+    g_desk_chg_lbl = lv_label_create(g_desk_modal);
+    lv_obj_set_style_text_font(g_desk_chg_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_align(g_desk_chg_lbl, LV_ALIGN_TOP_MID, 0, 26);
+
+    g_desk_time_lbl = lv_label_create(g_desk_modal);
+    lv_obj_set_style_text_font(g_desk_time_lbl, &font_din_58, 0);
+    lv_obj_set_style_text_align(g_desk_time_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(g_desk_time_lbl, LV_ALIGN_CENTER, 0, -14);
+
+    g_desk_date_lbl = lv_label_create(g_desk_modal);
+    lv_obj_set_style_text_font(g_desk_date_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_letter_space(g_desk_date_lbl, 1, 0);
+    lv_obj_align(g_desk_date_lbl, LV_ALIGN_CENTER, 0, 28);
+
+    g_desk_alm_pill = lv_obj_create(g_desk_modal);
+    lv_obj_set_size(g_desk_alm_pill, 108, 22);
+    lv_obj_align(g_desk_alm_pill, LV_ALIGN_CENTER, 0, 56);
+    lv_obj_set_style_bg_opa(g_desk_alm_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(g_desk_alm_pill, 1, 0);
+    lv_obj_set_style_radius(g_desk_alm_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(g_desk_alm_pill, 0, 0);
+    lv_obj_clear_flag(g_desk_alm_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_desk_alm_pill, LV_OBJ_FLAG_HIDDEN);
+
+    g_desk_alm_lbl = lv_label_create(g_desk_alm_pill);
+    lv_obj_set_style_text_font(g_desk_alm_lbl, &lv_font_montserrat_12, 0);
+    lv_obj_center(g_desk_alm_lbl);
+
+    g_desk_hint_lbl = lv_label_create(g_desk_modal);
+    lv_obj_set_style_text_font(g_desk_hint_lbl, &lv_font_montserrat_12, 0);
+    lv_label_set_text(g_desk_hint_lbl, "Tap for watch");
+    lv_obj_align(g_desk_hint_lbl, LV_ALIGN_BOTTOM_MID, 0, -16);
+
+    /* Force full initial render */
+    g_desk_last_min = -1;
+    g_desk_last_hour = -1;
+    g_desk_last_day = -1;
+    g_desk_last_pct = -1;
+    g_desk_last_full = -1;
+    g_desk_last_nred = -1;
+    g_desk_last_h12 = -1;
+    g_desk_last_tvalid = -1;
+    g_desk_last_alm_gen = 0xFFFFFFFFU;
+    ui_desk_update();
+}
+
+/* ============================================================================== */
 /* TRANSLUCENT FULL-CIRCLE INCOMING CALL MODAL (Gadgetbridge t:"call")            */
 /* ============================================================================== */
 static void call_modal_close(void) {
@@ -7867,6 +8185,7 @@ static void ota_done_tap_cb(lv_event_t *e) {
 }
 
 void ui_show_ota_entering(void) {
+    ui_desk_hide();
     ota_done_close();
     if (g_ota_modal) {
         lv_obj_del(g_ota_modal);

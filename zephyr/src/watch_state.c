@@ -21,6 +21,7 @@ static watch_state_t ws = {
     .ble_enabled = true,
     .watch_face = 0,
     .current_hour = 0,
+    .desk_mode = 1U,
 };
 
 static uint16_t last_hw_steps = 0;
@@ -464,6 +465,32 @@ void ws_restore_style(uint8_t accent_theme, int8_t dual_tz_offset_h, uint8_t nig
     ws.accent_theme = accent_theme;
     ws.dual_tz_offset_h = dual_tz_offset_h;
     ws.night_red_mode = night_red_mode;
+    k_mutex_unlock(&ws_lock);
+}
+
+uint8_t ws_get_desk_mode(void) {
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    uint8_t m = ws.desk_mode;
+    k_mutex_unlock(&ws_lock);
+    return m;
+}
+
+void ws_set_desk_mode(uint8_t mode) {
+    if (mode > 2U) mode = 1U;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    bool changed = (ws.desk_mode != mode);
+    ws.desk_mode = mode;
+    k_mutex_unlock(&ws_lock);
+    if (changed) {
+        atomic_inc(&cfg_gen);
+        slot_mode_schedule_save();
+    }
+}
+
+void ws_restore_desk_mode(uint8_t mode) {
+    if (mode > 2U) mode = 1U;
+    k_mutex_lock(&ws_lock, K_FOREVER);
+    ws.desk_mode = mode;
     k_mutex_unlock(&ws_lock);
 }
 
