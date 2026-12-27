@@ -175,8 +175,11 @@ class XiaoWatchBleService : Service() {
                     is WatchEvent.Activity -> recordActivity(app, ev)
                     is WatchEvent.MusicCommand -> XiaoWatchNotificationListener.instance?.handleWatchMusicCommand(ev.cmd)
                     is WatchEvent.NotifyAction -> {
-                        if (ev.action == "dismiss") {
-                            XiaoWatchNotificationListener.instance?.dismissFromWatch(ev.id)
+                        when {
+                            ev.action.equals("dismiss", ignoreCase = true) ->
+                                XiaoWatchNotificationListener.instance?.dismissFromWatch(ev.id)
+                            ev.action.equals("dismiss_all", ignoreCase = true) ->
+                                XiaoWatchNotificationListener.instance?.dismissAllFromWatch()
                         }
                     }
                     is WatchEvent.FindPhone -> if (ev.ring) startFindPhoneRing() else stopFindPhoneRing()

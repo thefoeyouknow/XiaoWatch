@@ -4,6 +4,21 @@ All notable firmware, UI, power, and CAD changes for XiaoWatch (Zephyr OS on See
 
 ---
 
+## 2026-12-26 (Notification Sync, Clear All, Charging Polish & FW Badge — `v2.2.5`)
+### Firmware (`prj.conf`, `gadgetbridge.h`, `ui.h/.c`, `main.c`)
+- Updated watch pre-OTA splash copy from `"Takes ~10 minutes."` → **`"Takes ~1-5 minutes."`**.
+- Added subtle **`v2.2.5`** firmware version badge tucked into the bottom gap of Settings → Power.
+- Added **`Clear All`** pill to the top Notification Drawer (sends `DISMISS` for every active alert to the phone, clears watch queue, hides automatically when empty) and refreshed empty-state text to `"Notifications from your phone appear here."`.
+- **Charging Screen Polish:** Settings → Power now displays hero `⚡ <pct>%` / `⚡ FULL` with `<V>V | Charging`/`Charged` while on USB. Added a 3.5 s auto-dismissing (or tap-to-dismiss) full-circle **plug-in charging splash** with live SoC ring, bolt icon, `%`, and voltage that wakes on plug-in and closes immediately on unplug.
+- **Bidirectional Notification Popup:** Added a red **`Dismiss`** pill on the incoming notification popup to clear on both watch and phone, and auto-closed the popup immediately when the phone removes the alert (`notify-`).
+- Bumped `XW_FW_VERSION` / `CONFIG_BT_DIS_FW_REV_STR` to **`2.2.5`**.
+
+### Android Companion App (`build.gradle.kts`, `XiaoWatchBleService.kt`, `XiaoWatchNotificationListener.kt`, `WatchProtocolTest.kt`)
+- Fixed watch → phone notification dismissal bug (watch sends uppercase `"DISMISS"`, previously dropped by case-sensitive `ev.action == "dismiss"`) and added `"dismiss_all"` / `dismissAllFromWatch()`.
+- Bumped Android version to **`v2.2.5`** (`versionCode = 20205`) so Pixel 10a (`v2.2.4`) can test unified app + watch OTA end-to-end.
+
+---
+
 ## 2026-12-26 (High-Speed BLE DFU Auto-Negotiation — App `v2.2.4`)
 ### Android Companion App (`WatchProtocol.kt`, `FirmwareUpdateRepository.kt`, `OtaUpdateController.kt`, `OtaProgressModal.kt`, `build.gradle.kts`)
 - Added **automatic DFU bootloader capability probing** (`probeDfuCapabilities()`, checking DFU Packet `00001532` `PROPERTY_WRITE` and DIS `0x2A26` firmware revision with a 3.5 s timeout before launching Nordic DFU).

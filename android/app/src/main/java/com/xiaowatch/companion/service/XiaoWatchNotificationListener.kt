@@ -117,6 +117,13 @@ class XiaoWatchNotificationListener : NotificationListenerService() {
         runCatching { cancelNotification(key) }
     }
 
+    fun dismissAllFromWatch() {
+        val keys = idToKey.values.toList()
+        idToKey.clear()
+        keyToId.clear()
+        keys.forEach { key -> runCatching { cancelNotification(key) } }
+    }
+
     // -------------------------------------------------------------------------
     // MediaSession Bridge (info + transport controls)
     // -------------------------------------------------------------------------

@@ -19,6 +19,8 @@ void ui_update_ble(bool connected);
 void ui_show_notification(const char *sender, const char *title, const char *body);
 void ui_show_ota_entering(void);
 void ui_show_update_complete(const char *ver);
+void ui_show_charging_status(uint8_t pct, uint16_t mv, bool full);
+void ui_hide_charging_status(void);
 void ui_refresh_notifications(void);
 void ui_refresh_activity(void);
 void ui_refresh_settings(void);

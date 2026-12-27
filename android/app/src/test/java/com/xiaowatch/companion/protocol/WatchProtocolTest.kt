@@ -161,4 +161,10 @@ class WatchProtocolTest {
         assertEquals(0, FirmwareUpdateRepository.compareSemver("v2.1.0", "2.1.0"))
         assertTrue(FirmwareUpdateRepository.compareSemver("v2.1.1-rc1", "2.1.0") > 0)
     }
+
+    @Test
+    fun parseLine_parsesUppercaseWatchNotifyDismiss() {
+        val ev = WatchProtocol.parseLine("{\"t\":\"notify\",\"id\":1001,\"n\":\"DISMISS\"} ")
+        assertEquals(WatchEvent.NotifyAction(1001L, "DISMISS"), ev)
+    }
 }
