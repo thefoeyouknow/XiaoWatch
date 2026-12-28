@@ -461,7 +461,7 @@ void ui_thread_entry(void *p1, void *p2, void *p3) {
                 last_charging = s.charging;
                 ui_update_battery(s.batt_pct, s.charging);
                 if (!was_boot && !was_chg && s.charging && s.desk_mode == 0U) {
-                    bool full = (s.batt_pct >= 98U && !battery_is_charging());
+                    bool full = power_track_is_full();
                     ui_show_charging_status(s.batt_pct, s.batt_mv, full);
                 } else if (!was_boot && was_chg && !s.charging) {
                     ui_hide_charging_status();
@@ -929,17 +929,23 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p3);
 
     battery_init();
+    rtc_sync_init();
     bool prev_ext_pwr = false;
     {
         uint16_t init_mv = 0;
         uint8_t init_soc = 0;
         if (battery_read(&init_mv, &init_soc) == 0) {
-            bool init_chg = battery_is_charging() || slot_mode_usb_vbus_active();
+            bool chg = battery_is_charging();
+            bool vbus = slot_mode_usb_vbus_active();
+            bool init_chg = chg || vbus;
+            struct tm init_tm = {0};
+            (void)rtc_sync_get_time(&init_tm);
+            (void)power_track_on_sample(&init_tm, init_mv, chg, vbus, false);
+            uint8_t filt_soc = power_track_get_soc_pct();
             prev_ext_pwr = init_chg;
-            ws_set_battery(init_mv, init_soc, init_chg);
+            ws_set_battery(init_mv, filt_soc, init_chg);
         }
     }
-    rtc_sync_init();
     imu_init();
     max30102_init();
 
@@ -984,14 +990,15 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                     bool chg = battery_is_charging();
                     bool vbus = slot_mode_usb_vbus_active();
                     bool ext_pwr = chg || vbus;
-                    ws_set_battery(v_mv, soc, ext_pwr);
+                    if (power_track_on_sample(&timeinfo, v_mv, chg, vbus, true)) {
+                        slot_mode_schedule_power_save();
+                    }
+                    uint8_t filt_soc = power_track_get_soc_pct();
+                    ws_set_battery(v_mv, filt_soc, ext_pwr);
                     if (ext_pwr && !prev_ext_pwr) {
                         ws_activity_tagged("chg_plug");
                     }
                     prev_ext_pwr = ext_pwr;
-                    if (power_track_on_sample(&timeinfo, v_mv, chg, vbus, true)) {
-                        slot_mode_schedule_power_save();
-                    }
                 }
                 continue;
             }
@@ -1049,16 +1056,17 @@ void sensor_thread_entry(void *p1, void *p2, void *p3) {
                 bool charging = battery_is_charging();
                 bool vbus = slot_mode_usb_vbus_active();
                 bool ext_pwr = charging || vbus;
-                ws_set_battery(v_mv, soc, ext_pwr);
-                if (ext_pwr && !prev_ext_pwr) {
-                    ws_activity_tagged("chg_plug");
-                }
-                prev_ext_pwr = ext_pwr;
                 struct tm now_tm = {0};
                 (void)rtc_sync_get_time(&now_tm);
                 if (power_track_on_sample(&now_tm, v_mv, charging, vbus, false)) {
                     slot_mode_schedule_power_save();
                 }
+                uint8_t filt_soc = power_track_get_soc_pct();
+                ws_set_battery(v_mv, filt_soc, ext_pwr);
+                if (ext_pwr && !prev_ext_pwr) {
+                    ws_activity_tagged("chg_plug");
+                }
+                prev_ext_pwr = ext_pwr;
             }
         }
 

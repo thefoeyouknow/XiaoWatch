@@ -31,6 +31,7 @@
 #include "periph/power_track.h"
 #include "periph/alarms.h"
 #include "periph/sd_media.h"
+#include "sensors/battery.h"
 #include "sensors/imu.h"
 #include "sensors/max30102.h"
 
@@ -2788,7 +2789,7 @@ static void ui_refresh_power(void) {
     if (g_pwr_rem_lbl) {
         char rbuf[24];
         if (g_pwr_snap.vbus_active) {
-            bool full = (!g_pwr_snap.charging && g_pwr_snap.soc_pct >= 98U);
+            bool full = power_track_is_full();
             if (full) {
                 snprintf(rbuf, sizeof(rbuf), LV_SYMBOL_CHARGE " FULL");
                 lv_obj_set_style_text_color(g_pwr_rem_lbl, lv_color_hex(0x00E676), 0);
@@ -2807,7 +2808,7 @@ static void ui_refresh_power(void) {
         char buf[36];
         uint16_t r = g_pwr_snap.avg_rate_x100;
         if (g_pwr_snap.vbus_active) {
-            bool full = (!g_pwr_snap.charging && g_pwr_snap.soc_pct >= 98U);
+            bool full = power_track_is_full();
             snprintf(buf, sizeof(buf), "%u.%02uV | %s",
                      g_pwr_snap.batt_mv / 1000U,
                      (g_pwr_snap.batt_mv % 1000U) / 10U,
@@ -6878,7 +6879,7 @@ void ui_update_battery(int pct, bool charging) {
     if (g_chg_modal && charging) {
         watch_state_t s;
         ws_get(&s);
-        bool full = (pct >= 98 && !battery_is_charging());
+        bool full = power_track_is_full();
         if (g_chg_arc) {
             lv_arc_set_value(g_chg_arc, pct < 0 ? 0 : (pct > 100 ? 100 : pct));
             lv_obj_set_style_arc_color(g_chg_arc,
@@ -7255,7 +7256,7 @@ void ui_desk_update(void) {
 
     watch_state_t s;
     ws_get(&s);
-    int full = (s.batt_pct >= 98U && !battery_is_charging()) ? 1 : 0;
+    int full = power_track_is_full() ? 1 : 0;
     int nred = ws_is_night_red_active(&s) ? 1 : 0;
     int h12 = s.time_format_12h ? 1 : 0;
     int tvalid = s.time_valid ? 1 : 0;

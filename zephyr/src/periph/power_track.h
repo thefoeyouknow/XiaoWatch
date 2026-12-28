@@ -65,6 +65,10 @@ bool power_track_on_sample(const struct tm *t, uint16_t batt_mv,
 /* Retrieve thread-safe snapshot for Power UI rendering */
 void power_track_get_summary(power_summary_t *out);
 
+/* Thread-safe filtered display SoC (0..100%) and full-charge flag for UI / BLE */
+uint8_t power_track_get_soc_pct(void);
+bool    power_track_is_full(void);
+
 /* NVS export/restore hooks (called by slot_mode.c) */
 void power_track_export_nvs(power_nvs_blob_t *out);
 void power_track_restore_nvs(const power_nvs_blob_t *in);
