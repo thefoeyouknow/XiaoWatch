@@ -20,6 +20,7 @@ object UpdateNotificationManager {
     const val CHANNEL_UPDATES = "xiaowatch_updates"
     const val NOTIF_ID_APP_UPDATE = 1003
     const val NOTIF_ID_FW_UPDATE = 1004
+    const val EXTRA_OPEN_DASHBOARD_UPDATES = "com.xiaowatch.companion.OPEN_DASHBOARD_UPDATES"
 
     /**
      * Pure decision logic for deduplicating update alerts:
@@ -79,6 +80,7 @@ object UpdateNotificationManager {
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DASHBOARD_UPDATES, true)
         }
         val pi = PendingIntent.getActivity(
             context,
@@ -117,6 +119,7 @@ object UpdateNotificationManager {
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DASHBOARD_UPDATES, true)
         }
         val pi = PendingIntent.getActivity(
             context,

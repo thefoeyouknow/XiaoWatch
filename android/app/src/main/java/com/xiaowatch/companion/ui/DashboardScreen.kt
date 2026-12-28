@@ -355,6 +355,16 @@ fun DashboardScreen(
                             color = XiaoColors.Emerald,
                             trackColor = XiaoColors.SurfaceElevated
                         )
+                    } else if (appUpdateState.stage == AppUpdateStage.UPDATE_AVAILABLE && appRel != null) {
+                        val notesLine = appRel.notes.lineSequence().firstOrNull { it.isNotBlank() } ?: appRel.title
+                        if (notesLine.isNotBlank()) {
+                            Text(
+                                text = notesLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     } else if (appUpdateState.statusMessage.isNotBlank()) {
                         Text(
                             text = appUpdateState.statusMessage,

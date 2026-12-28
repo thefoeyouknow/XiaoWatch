@@ -449,7 +449,8 @@ fun ControlsScreen(vm: MainViewModel) {
                     }
                 }
                 Text(
-                    text = "Installed: ${state.xwVersion.ifBlank { if (state.isConnected) "pre-v2.1.0 (USB flash needed once)" else "Offline" }}",
+                    text = "Installed: ${state.xwVersion.ifBlank { if (state.isConnected) "pre-v2.1.0 (USB flash needed once)" else "Offline" }}" +
+                        formatCheckedAgo(otaState.checkedAtMs),
                     style = MaterialTheme.typography.bodySmall
                 )
                 otaState.latestRelease?.let { rel ->
@@ -549,7 +550,8 @@ fun ControlsScreen(vm: MainViewModel) {
                     }
                 }
                 Text(
-                    text = "Installed: v${appUpdateState.installedVersion} (${appUpdateState.installedVersionCode})",
+                    text = "Installed: v${appUpdateState.installedVersion} (${appUpdateState.installedVersionCode})" +
+                        formatCheckedAgo(appUpdateState.checkedAtMs),
                     style = MaterialTheme.typography.bodySmall
                 )
                 appUpdateState.latestRelease?.let { rel ->
@@ -560,6 +562,14 @@ fun ControlsScreen(vm: MainViewModel) {
                         text = "GitHub Latest: v${rel.apkVersion} (${rel.publishedAt.ifBlank { "release" }})$sizeMb",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    val notesSnippet = rel.notes.lineSequence().filter { it.isNotBlank() }.take(3).joinToString("\n")
+                    if (notesSnippet.isNotBlank()) {
+                        Text(
+                            text = notesSnippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = XiaoColors.TextSecondary
+                        )
+                    }
                 }
                 if (appUpdateState.statusMessage.isNotBlank()) {
                     Text(appUpdateState.statusMessage, style = MaterialTheme.typography.bodySmall, color = XiaoColors.Emerald)
@@ -722,5 +732,15 @@ private fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Un
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = onToggle)
+    }
+}
+
+private fun formatCheckedAgo(checkedAtMs: Long): String {
+    if (checkedAtMs <= 0L) return ""
+    val mins = ((System.currentTimeMillis() - checkedAtMs).coerceAtLeast(0L)) / 60_000L
+    return when {
+        mins < 1L -> " • Checked just now"
+        mins < 60L -> " • Checked ${mins}m ago"
+        else -> " • Checked ${mins / 60L}h ago"
     }
 }

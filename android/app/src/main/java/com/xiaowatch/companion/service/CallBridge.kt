@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION")
+
 package com.xiaowatch.companion.service
 
 import android.Manifest

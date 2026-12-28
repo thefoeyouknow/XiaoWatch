@@ -5,6 +5,7 @@ import android.companion.AssociationRequest
 import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.Context
+import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
@@ -60,7 +61,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.xiaowatch.companion.ota.UpdateNotificationManager
 import com.xiaowatch.companion.protocol.WatchProtocol
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.xiaowatch.companion.ui.AlertsScreen
 import com.xiaowatch.companion.ui.ConsoleScreen
 import com.xiaowatch.companion.ui.ControlsScreen
@@ -85,6 +88,7 @@ private enum class Dest(val route: String, val label: String, val icon: ImageVec
 class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
+    private val updateJumpNonce = MutableStateFlow(0)
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -131,6 +135,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleDeepLinkIntent(intent)
 
         setContent {
             XiaoWatchTheme {
@@ -139,8 +144,20 @@ class MainActivity : ComponentActivity() {
                 val currentRoute = backStack?.destination?.route ?: Dest.Dashboard.route
                 val liveState by vm.liveState.collectAsState()
                 val otaState by vm.otaState.collectAsState()
+                val jumpNonce by updateJumpNonce.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
                 val banner by vm.statusBanner.collectAsState()
+
+                LaunchedEffect(jumpNonce) {
+                    if (jumpNonce > 0) {
+                        nav.navigate(Dest.Dashboard.route) {
+                            popUpTo(Dest.Dashboard.route) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                        vm.checkAppUpdate()
+                        vm.checkFirmwareUpdate()
+                    }
+                }
 
                 LaunchedEffect(banner) {
                     if (banner.isNotBlank()) {
@@ -255,6 +272,19 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateNotificationManager.EXTRA_OPEN_DASHBOARD_UPDATES, false) == true) {
+            intent.removeExtra(UpdateNotificationManager.EXTRA_OPEN_DASHBOARD_UPDATES)
+            updateJumpNonce.value += 1
         }
     }
 

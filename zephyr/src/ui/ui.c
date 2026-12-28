@@ -558,6 +558,7 @@ static int       g_desk_last_min = -1;
 static int       g_desk_last_hour = -1;
 static int       g_desk_last_day = -1;
 static int       g_desk_last_pct = -1;
+static int       g_desk_last_mv10 = -1;
 static int       g_desk_last_full = -1;
 static int       g_desk_last_nred = -1;
 static int       g_desk_last_h12 = -1;
@@ -7264,10 +7265,12 @@ void ui_desk_update(void) {
     int min = tvalid ? s.time.tm_min : -1;
     int day = tvalid ? s.time.tm_mday : -1;
     int pct = (s.batt_pct > 100U) ? 100 : (int)s.batt_pct;
+    int mv10 = (int)(s.batt_mv / 10U);
     uint32_t ag = alarms_get_gen();
 
     if (hour == g_desk_last_hour && min == g_desk_last_min &&
         day == g_desk_last_day && pct == g_desk_last_pct &&
+        mv10 == g_desk_last_mv10 &&
         full == g_desk_last_full && nred == g_desk_last_nred &&
         h12 == g_desk_last_h12 && tvalid == g_desk_last_tvalid &&
         ag == g_desk_last_alm_gen) {
@@ -7278,6 +7281,7 @@ void ui_desk_update(void) {
     g_desk_last_min = min;
     g_desk_last_day = day;
     g_desk_last_pct = pct;
+    g_desk_last_mv10 = mv10;
     g_desk_last_full = full;
     g_desk_last_nred = nred;
     g_desk_last_h12 = h12;
@@ -7327,11 +7331,21 @@ void ui_desk_update(void) {
     }
 
     if (g_desk_chg_lbl) {
-        char cbuf[24];
+        char cbuf[32];
+        unsigned int v_whole = s.batt_mv / 1000U;
+        unsigned int v_frac = (s.batt_mv % 1000U) / 10U;
         if (full) {
-            snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " FULL");
+            if (s.batt_mv >= 2500U) {
+                snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " FULL  %u.%02uV", v_whole, v_frac);
+            } else {
+                snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " FULL");
+            }
         } else {
-            snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " %d%%", pct);
+            if (s.batt_mv >= 2500U) {
+                snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " %d%%  %u.%02uV", pct, v_whole, v_frac);
+            } else {
+                snprintf(cbuf, sizeof(cbuf), LV_SYMBOL_CHARGE " %d%%", pct);
+            }
         }
         lv_obj_set_style_text_color(g_desk_chg_lbl, accent_col, 0);
         lv_label_set_text(g_desk_chg_lbl, cbuf);
@@ -7492,6 +7506,7 @@ void ui_desk_show(void) {
     g_desk_last_hour = -1;
     g_desk_last_day = -1;
     g_desk_last_pct = -1;
+    g_desk_last_mv10 = -1;
     g_desk_last_full = -1;
     g_desk_last_nred = -1;
     g_desk_last_h12 = -1;

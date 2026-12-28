@@ -14,6 +14,7 @@
 #include <math.h>
 #include "watch_faces.h"
 #include "watch_state.h"
+#include "periph/power_track.h"
 
 /* 53px cap-height 4-bpp Tabular DIN Numeric Font (zephyr/src/ui/font_din_58.c) */
 extern const lv_font_t font_din_58;
@@ -717,7 +718,9 @@ static lv_color_t battery_color_for(int pct, bool charging) {
         if (pct < 20) return lv_color_hex(0xFF1744);
         return lv_color_hex(0xCC2222);
     }
-    if (charging) return lv_color_hex(0x00FFFF);
+    if (charging) {
+        return power_track_is_full() ? lv_color_hex(0x00E676) : lv_color_hex(0x00E5FF);
+    }
     if (pct > 80) return lv_color_hex(0x00FF88);
     if (pct < 20) return lv_color_hex(0xFF1744);
     return lv_color_white();
@@ -734,9 +737,11 @@ static void bat_icon_draw_cb(lv_event_t *e) {
     int16_t x0 = (int16_t)(cx - 17);
     int16_t y0 = (int16_t)(cy - 9);
 
+    bool chg_full = g_charging && power_track_is_full();
     lv_color_t outline_col = g_applied_night_red
                                  ? (g_charging ? lv_color_hex(0xFF4040) : lv_color_hex(0xCC2222))
-                                 : (g_charging ? lv_color_hex(0x00FFFF) : lv_color_white());
+                                 : (chg_full ? lv_color_hex(0x00E676)
+                                             : (g_charging ? lv_color_hex(0x00E5FF) : lv_color_white()));
     lv_color_t bar_col = g_applied_night_red
                              ? (g_charging ? lv_color_hex(0xFF4040)
                                            : (g_batt_pct < 20 ? lv_color_hex(0xFF1744) : lv_color_hex(0xCC2222)))
