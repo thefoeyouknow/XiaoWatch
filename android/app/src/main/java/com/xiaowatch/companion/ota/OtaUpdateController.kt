@@ -17,6 +17,8 @@ import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import com.xiaowatch.companion.ble.BleWatchManager
+import com.xiaowatch.companion.data.AppPreferences
+import com.xiaowatch.companion.protocol.OtaTransportKind
 import com.xiaowatch.companion.protocol.WatchProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -95,7 +97,8 @@ data class OtaUiState(
 class OtaUpdateController(
     private val context: Context,
     private val repo: FirmwareUpdateRepository,
-    private val ble: BleWatchManager
+    private val ble: BleWatchManager,
+    private val prefs: AppPreferences
 ) {
     companion object {
         fun selectDfuProfile(bootloaderVersion: String, pktHasWriteProp: Boolean): DfuTransferProfile {
@@ -228,6 +231,7 @@ class OtaUpdateController(
                     ble.liveState.first { it.isConnected && it.xwVersion.isNotBlank() }
                 }
                 if (reconnected != null) {
+                    UpdateNotificationManager.cancelWatchUpdateNotification(context)
                     _state.update {
                         it.copy(
                             stage = OtaStage.COMPLETE,
@@ -312,6 +316,27 @@ class OtaUpdateController(
             repo.fetchLatestRelease().onSuccess { release ->
                 val baseline = current.ifBlank { "0.0.0" }
                 val isNewer = FirmwareUpdateRepository.compareSemver(release.version, baseline) > 0
+                if (isNewer && current.isNotBlank()) {
+                    val userPrefs = prefs.prefsFlow.first()
+                    if (UpdateNotificationManager.shouldNotifyUpdate(
+                            latestVersion = release.version,
+                            installedVersion = current,
+                            lastNotifiedVersion = userPrefs.lastNotifiedFwVersion,
+                            enabled = userPrefs.updateNotificationsEnabled
+                        )
+                    ) {
+                        if (UpdateNotificationManager.notifyWatchFirmwareUpdate(
+                                context,
+                                release,
+                                current
+                            )
+                        ) {
+                            prefs.setLastNotifiedFwVersion(release.version)
+                        }
+                    }
+                } else if (!isNewer) {
+                    UpdateNotificationManager.cancelWatchUpdateNotification(context)
+                }
                 _state.update {
                     it.copy(
                         stage = if (isNewer) OtaStage.UPDATE_AVAILABLE else OtaStage.UP_TO_DATE,
@@ -344,12 +369,27 @@ class OtaUpdateController(
         fallbackMac: String = "",
         fallbackName: String = ""
     ) {
+        UpdateNotificationManager.cancelWatchUpdateNotification(context)
         val watchState = ble.liveState.value
-        if (!release.hasOtaAsset) {
+        val boardSpec = watchState.boardSpec
+        val transport = watchState.otaTransport
+        if (transport != OtaTransportKind.NORDIC_DFU) {
             _state.update {
                 it.copy(
                     stage = OtaStage.ERROR,
-                    errorMessage = "Release ${release.tagName} has no OTA .zip asset yet."
+                    overlayVisible = true,
+                    errorMessage = "${boardSpec.displayName} uses ${transport.label}, which is not yet supported in this app version."
+                )
+            }
+            return
+        }
+        val selectedAsset = release.selectFirmwareAsset(boardSpec)
+        if (selectedAsset == null) {
+            _state.update {
+                it.copy(
+                    stage = OtaStage.ERROR,
+                    overlayVisible = true,
+                    errorMessage = "Release ${release.tagName} has no OTA package for ${boardSpec.shortName}."
                 )
             }
             return
@@ -367,7 +407,7 @@ class OtaUpdateController(
                     targetVersion = release.version,
                     confirmedVersion = "",
                     overlayVisible = true,
-                    statusMessage = "Downloading ${release.otaZipName}…",
+                    statusMessage = "Downloading ${selectedAsset.name}…",
                     errorMessage = "",
                     dfuTrace = emptyList(),
                     dfuHighSpeed = false,
@@ -375,11 +415,15 @@ class OtaUpdateController(
                 )
             }
 
-            val zipFile = repo.downloadOtaZip(release) { pct ->
-                _state.update {
-                    it.copy(downloadPct = pct, statusMessage = "Downloading… $pct%")
-                }
-            }.getOrElse { err ->
+            val zipFile = repo.downloadOtaZip(
+                info = release,
+                onProgress = { pct ->
+                    _state.update {
+                        it.copy(downloadPct = pct, statusMessage = "Downloading… $pct%")
+                    }
+                },
+                assetOverride = selectedAsset
+            ).getOrElse { err ->
                 _state.update {
                     it.copy(
                         stage = OtaStage.ERROR,

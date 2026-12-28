@@ -6,12 +6,14 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.xiaowatch.companion.BuildConfig
+import com.xiaowatch.companion.data.AppPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -48,7 +50,8 @@ data class AppUpdateUiState(
  */
 class AppUpdateController(
     private val context: Context,
-    private val repo: FirmwareUpdateRepository
+    private val repo: FirmwareUpdateRepository,
+    private val prefs: AppPreferences
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -81,6 +84,27 @@ class AppUpdateController(
                     release.apkVersion,
                     BuildConfig.VERSION_NAME
                 ) > 0
+                if (isNewer) {
+                    val userPrefs = prefs.prefsFlow.first()
+                    if (UpdateNotificationManager.shouldNotifyUpdate(
+                            latestVersion = release.apkVersion,
+                            installedVersion = BuildConfig.VERSION_NAME,
+                            lastNotifiedVersion = userPrefs.lastNotifiedAppVersion,
+                            enabled = userPrefs.updateNotificationsEnabled
+                        )
+                    ) {
+                        if (UpdateNotificationManager.notifyAppUpdate(
+                                context,
+                                release,
+                                BuildConfig.VERSION_NAME
+                            )
+                        ) {
+                            prefs.setLastNotifiedAppVersion(release.apkVersion)
+                        }
+                    }
+                } else {
+                    UpdateNotificationManager.cancelAppUpdateNotification(context)
+                }
                 _state.update {
                     it.copy(
                         stage = if (isNewer) AppUpdateStage.UPDATE_AVAILABLE else AppUpdateStage.UP_TO_DATE,
@@ -108,6 +132,7 @@ class AppUpdateController(
     }
 
     fun downloadAndInstall(release: GithubReleaseInfo) {
+        UpdateNotificationManager.cancelAppUpdateNotification(context)
         if (!release.hasApkAsset) {
             _state.update {
                 it.copy(

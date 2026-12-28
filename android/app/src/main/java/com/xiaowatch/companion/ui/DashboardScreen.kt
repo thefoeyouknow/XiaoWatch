@@ -173,6 +173,9 @@ fun DashboardScreen(
                         val meta = buildList {
                             if (state.xwVersion.isNotBlank()) add("v${state.xwVersion}")
                             else if (state.firmwareVersion.isNotBlank()) add("FW ${state.firmwareVersion}")
+                            if (state.isConnected && state.boardSpec.shortName != "XIAO") {
+                                add(state.boardSpec.shortName)
+                            }
                             if (state.isConnected && state.rssi != 0) add("${state.rssi} dBm")
                             if (state.isConnected) add("MTU ${state.mtu}")
                         }.joinToString(" • ")

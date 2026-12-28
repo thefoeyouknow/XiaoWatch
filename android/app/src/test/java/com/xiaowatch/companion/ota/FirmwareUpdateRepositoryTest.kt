@@ -1,5 +1,6 @@
 package com.xiaowatch.companion.ota
 
+import com.xiaowatch.companion.protocol.WatchHardware
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -122,5 +123,39 @@ class FirmwareUpdateRepositoryTest {
         assertFalse(unknown.highSpeed)
         assertEquals(null, unknown.requestMtu)
         assertEquals(12, unknown.prn)
+    }
+
+    @Test
+    fun selectFirmwareAsset_matchesBoardTokensAndPreventsCrossFlashing() {
+        val multiBoardJson = JSONObject().apply {
+            put("tag_name", "v3.0.0")
+            put("name", "XiaoWatch v3.0.0")
+            put("body", "Multi-XIAO")
+            put("published_at", "2027-01-15T12:00:00Z")
+            put("html_url", "https://github.com/thefoeyouknow/XiaoWatch/releases/tag/v3.0.0")
+            put("assets", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("name", "xiaowatch_ota.zip")
+                    put("browser_download_url", "https://example.com/xiaowatch_ota.zip")
+                    put("size", 360000L)
+                })
+                put(JSONObject().apply {
+                    put("name", "xiaowatch-esp32c6-ota.zip")
+                    put("browser_download_url", "https://example.com/xiaowatch-esp32c6-ota.zip")
+                    put("size", 410000L)
+                })
+                put(JSONObject().apply {
+                    put("name", "xiaowatch-nrf54l15-ota.zip")
+                    put("browser_download_url", "https://example.com/xiaowatch-nrf54l15-ota.zip")
+                    put("size", 390000L)
+                })
+            })
+        }
+
+        val info = FirmwareUpdateRepository.parseReleaseJson(multiBoardJson)
+        assertEquals("xiaowatch_ota.zip", info.selectFirmwareAsset(WatchHardware.XIAO_NRF52840)?.name)
+        assertEquals("xiaowatch-esp32c6-ota.zip", info.selectFirmwareAsset(WatchHardware.XIAO_ESP32C6)?.name)
+        assertEquals("xiaowatch-nrf54l15-ota.zip", info.selectFirmwareAsset(WatchHardware.XIAO_NRF54L15)?.name)
+        assertEquals(null, info.selectFirmwareAsset(WatchHardware.XIAO_MG24))
     }
 }

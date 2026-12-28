@@ -17,7 +17,10 @@ object WatchProtocol {
     val LEGACY_DFU_PACKET_CHAR_UUID: UUID = UUID.fromString("00001532-1212-efde-1523-785feabcd123")
     val SECURE_DFU_SERVICE_UUID: UUID = UUID.fromString("0000fe59-0000-1000-8000-00805f9b34fb")
     val DIS_SERVICE_UUID: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+    val DIS_MODEL_CHAR_UUID: UUID = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
     val DIS_FW_REV_CHAR_UUID: UUID = UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb")
+    val DIS_HW_REV_CHAR_UUID: UUID = UUID.fromString("00002a27-0000-1000-8000-00805f9b34fb")
+    val MCUMGR_SMP_SERVICE_UUID: UUID = UUID.fromString("8d53dc1d-1db7-4cd3-868b-8a527460aa84")
 
     const val DEFAULT_DEVICE_NAME = "Bangle.js XiaoWatch"
     const val MAX_CAL_EVENTS = 16
@@ -296,7 +299,9 @@ object WatchProtocol {
                         stepGoal = json.optInt("goal", 8000),
                         slotMode = json.optInt("slot", 0),
                         xwVersion = json.optString("ver", ""),
-                        deskMode = json.optInt("desk", 1).coerceIn(0, 2)
+                        deskMode = json.optInt("desk", 1).coerceIn(0, 2),
+                        boardId = json.optString("board", ""),
+                        otaTransport = json.optString("ota", "")
                     )
                 )
                 "xw_alm" -> WatchEvent.WatchAlarmEvent(
@@ -322,7 +327,9 @@ object WatchProtocol {
                         wakesImu = json.optLong("wk_i", 0L),
                         wakesBle = json.optLong("wk_b", 0L),
                         imuFiltered = json.optLong("imu_flt", 0L),
-                        xwVersion = json.optString("ver", "")
+                        xwVersion = json.optString("ver", ""),
+                        boardId = json.optString("board", ""),
+                        otaTransport = json.optString("ota", "")
                     )
                 )
                 "xw_ota_ack" -> WatchEvent.OtaAck
@@ -347,7 +354,9 @@ data class WatchConfig(
     val stepGoal: Int = 8000,
     val slotMode: Int = 0,          // 0=SD+USB, 1=uSonicSD
     val xwVersion: String = "",
-    val deskMode: Int = 1           // 0=Off, 1=Nightstand, 2=Always-On
+    val deskMode: Int = 1,          // 0=Off, 1=Nightstand, 2=Always-On
+    val boardId: String = "",       // Optional explicit board target (e.g. "xiao_nrf52840", "xiao_esp32c6")
+    val otaTransport: String = ""   // Optional explicit OTA hint (e.g. "dfu", "smp", "esp")
 )
 
 data class WatchConfigPatch(
@@ -385,7 +394,9 @@ data class WatchDiag(
     val wakesImu: Long = 0L,
     val wakesBle: Long = 0L,
     val imuFiltered: Long = 0L,
-    val xwVersion: String = ""
+    val xwVersion: String = "",
+    val boardId: String = "",
+    val otaTransport: String = ""
 )
 
 sealed class WatchEvent {

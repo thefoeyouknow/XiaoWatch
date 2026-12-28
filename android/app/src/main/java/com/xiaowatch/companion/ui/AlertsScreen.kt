@@ -149,6 +149,17 @@ fun AlertsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("App & Watch Update Alerts", style = MaterialTheme.typography.bodyMedium)
+                            Text("Notify when newer releases are on GitHub", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = prefs.updateNotificationsEnabled, onCheckedChange = { vm.setUpdateNotifications(it) })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Forward All Apps", style = MaterialTheme.typography.bodyMedium)
                             Text("Turn off to pick specific apps below", style = MaterialTheme.typography.bodySmall)
                         }

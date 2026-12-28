@@ -45,6 +45,10 @@ data class UserPrefs(
     val calendarSyncAll: Boolean = true,
     val callAlertsEnabled: Boolean = true,
     val mediaBridgeEnabled: Boolean = true,
+    val updateNotificationsEnabled: Boolean = true,
+    val lastKnownWatchVersion: String = "",
+    val lastNotifiedAppVersion: String = "",
+    val lastNotifiedFwVersion: String = "",
     val dailyStepGoal: Int = 8000,
     val lastWeather: CachedWeather = CachedWeather()
 )
@@ -66,6 +70,10 @@ class AppPreferences(private val context: Context) {
         val CAL_SYNC_ALL = booleanPreferencesKey("cal_sync_all")
         val CALL_ALERTS = booleanPreferencesKey("call_alerts")
         val MEDIA_BRIDGE = booleanPreferencesKey("media_bridge")
+        val UPDATE_NOTIFS = booleanPreferencesKey("update_notifs")
+        val LAST_KNOWN_WATCH_VER = stringPreferencesKey("last_known_watch_ver")
+        val LAST_NOTIFIED_APP_VER = stringPreferencesKey("last_notified_app_ver")
+        val LAST_NOTIFIED_FW_VER = stringPreferencesKey("last_notified_fw_ver")
         val STEP_GOAL = intPreferencesKey("step_goal")
 
         val W_TEMP_K = intPreferencesKey("w_temp_k")
@@ -96,6 +104,10 @@ class AppPreferences(private val context: Context) {
             calendarSyncAll = p[Keys.CAL_SYNC_ALL] ?: true,
             callAlertsEnabled = p[Keys.CALL_ALERTS] ?: true,
             mediaBridgeEnabled = p[Keys.MEDIA_BRIDGE] ?: true,
+            updateNotificationsEnabled = p[Keys.UPDATE_NOTIFS] ?: true,
+            lastKnownWatchVersion = p[Keys.LAST_KNOWN_WATCH_VER] ?: "",
+            lastNotifiedAppVersion = p[Keys.LAST_NOTIFIED_APP_VER] ?: "",
+            lastNotifiedFwVersion = p[Keys.LAST_NOTIFIED_FW_VER] ?: "",
             dailyStepGoal = p[Keys.STEP_GOAL] ?: 8000,
             lastWeather = CachedWeather(
                 tempK = p[Keys.W_TEMP_K] ?: 0,
@@ -178,6 +190,25 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setMediaBridgeEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.MEDIA_BRIDGE] = enabled }
+    }
+
+    suspend fun setUpdateNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.UPDATE_NOTIFS] = enabled }
+    }
+
+    suspend fun setLastKnownWatchVersion(version: String) {
+        val clean = version.trim()
+        if (clean.isNotBlank()) {
+            context.dataStore.edit { it[Keys.LAST_KNOWN_WATCH_VER] = clean }
+        }
+    }
+
+    suspend fun setLastNotifiedAppVersion(version: String) {
+        context.dataStore.edit { it[Keys.LAST_NOTIFIED_APP_VER] = version.trim() }
+    }
+
+    suspend fun setLastNotifiedFwVersion(version: String) {
+        context.dataStore.edit { it[Keys.LAST_NOTIFIED_FW_VER] = version.trim() }
     }
 
     suspend fun setDailyStepGoal(goal: Int) {

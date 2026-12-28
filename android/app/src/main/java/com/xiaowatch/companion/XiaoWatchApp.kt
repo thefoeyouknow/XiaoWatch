@@ -9,6 +9,8 @@ import com.xiaowatch.companion.data.XiaoWatchDatabase
 import com.xiaowatch.companion.ota.AppUpdateController
 import com.xiaowatch.companion.ota.FirmwareUpdateRepository
 import com.xiaowatch.companion.ota.OtaUpdateController
+import com.xiaowatch.companion.ota.UpdateCheckWorker
+import com.xiaowatch.companion.ota.UpdateNotificationManager
 import com.xiaowatch.companion.service.CalendarSyncManager
 import com.xiaowatch.companion.service.UpcomingCalendarEvent
 import kotlinx.coroutines.CoroutineScope
@@ -28,8 +30,8 @@ class AppContainer(app: Application) {
     val weather = WeatherRepository(app)
     val calendar = CalendarSyncManager(app)
     val firmwareRepo = FirmwareUpdateRepository(app)
-    val ota = OtaUpdateController(app, firmwareRepo, ble)
-    val appUpdate = AppUpdateController(app, firmwareRepo)
+    val ota = OtaUpdateController(app, firmwareRepo, ble, prefs)
+    val appUpdate = AppUpdateController(app, firmwareRepo, prefs)
 
     @Volatile
     var cachedPrefs: UserPrefs = UserPrefs()
@@ -41,6 +43,16 @@ class AppContainer(app: Application) {
     init {
         scope.launch {
             prefs.prefsFlow.collect { cachedPrefs = it }
+        }
+        scope.launch {
+            var lastSavedVer = ""
+            ble.liveState.collect { st ->
+                val ver = st.xwVersion.trim()
+                if (ver.isNotBlank() && ver != lastSavedVer) {
+                    lastSavedVer = ver
+                    prefs.setLastKnownWatchVersion(ver)
+                }
+            }
         }
     }
 
@@ -56,5 +68,7 @@ class XiaoWatchApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        UpdateNotificationManager.ensureChannel(this)
+        UpdateCheckWorker.schedule(this)
     }
 }

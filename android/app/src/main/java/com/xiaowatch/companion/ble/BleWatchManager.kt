@@ -21,10 +21,13 @@ import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.xiaowatch.companion.protocol.OtaTransportKind
 import com.xiaowatch.companion.protocol.WatchAlarm
+import com.xiaowatch.companion.protocol.WatchBoardSpec
 import com.xiaowatch.companion.protocol.WatchConfig
 import com.xiaowatch.companion.protocol.WatchDiag
 import com.xiaowatch.companion.protocol.WatchEvent
+import com.xiaowatch.companion.protocol.WatchHardware
 import com.xiaowatch.companion.protocol.WatchProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +77,11 @@ data class WatchLiveState(
     val mtu: Int = 23,
     val firmwareVersion: String = "",
     val hardwareId: String = "",
+    val disModel: String = "",
+    val disHwRev: String = "",
+    val hasLegacyDfuService: Boolean = false,
+    val hasSecureDfuService: Boolean = false,
+    val hasMcumgrSmpService: Boolean = false,
     val batteryPct: Int = -1,
     val charging: Boolean = false,
     val lastRealtimeStepsDelta: Int = 0,
@@ -95,6 +103,24 @@ data class WatchLiveState(
     val lastError: String = ""
 ) {
     val isConnected: Boolean get() = connectionState == BleConnectionState.CONNECTED
+
+    val boardSpec: WatchBoardSpec
+        get() = WatchHardware.resolveBoard(
+            boardId = config.boardId.ifBlank { diag?.boardId.orEmpty() },
+            disModel = disModel,
+            disHwRev = disHwRev,
+            legacyHwId = hardwareId,
+            hasXwExtensions = supportsXwExtensions
+        )
+
+    val otaTransport: OtaTransportKind
+        get() = WatchHardware.resolveOtaTransport(
+            otaHint = config.otaTransport.ifBlank { diag?.otaTransport.orEmpty() },
+            board = boardSpec,
+            hasLegacyDfu = hasLegacyDfuService,
+            hasSecureDfu = hasSecureDfuService,
+            hasMcumgrSmp = hasMcumgrSmpService
+        )
 }
 
 /**
@@ -517,6 +543,17 @@ class BleWatchManager(private val context: Context) {
                 return
             }
 
+            val hasLegacyDfu = gatt.getService(WatchProtocol.LEGACY_DFU_SERVICE_UUID) != null
+            val hasSecureDfu = gatt.getService(WatchProtocol.SECURE_DFU_SERVICE_UUID) != null
+            val hasMcumgrSmp = gatt.getService(WatchProtocol.MCUMGR_SMP_SERVICE_UUID) != null
+            _liveState.update {
+                it.copy(
+                    hasLegacyDfuService = hasLegacyDfu,
+                    hasSecureDfuService = hasSecureDfu,
+                    hasMcumgrSmpService = hasMcumgrSmp
+                )
+            }
+
             if (hasConnectPermission()) {
                 gatt.setCharacteristicNotification(tx, true)
                 val cccd = tx.getDescriptor(WatchProtocol.CCCD_UUID)
@@ -543,10 +580,30 @@ class BleWatchManager(private val context: Context) {
             if (descriptor.uuid == WatchProtocol.CCCD_UUID) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     markReady(gatt)
+                    readDisMetadata(gatt)
                 } else {
                     logConsole("SYS", "CCCD enable failed (status=$status)")
                 }
             }
+        }
+
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+            status: Int
+        ) {
+            handleDisCharacteristicRead(gatt, characteristic.uuid, value, status)
+        }
+
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            handleDisCharacteristicRead(gatt, characteristic.uuid, characteristic.value ?: ByteArray(0), status)
         }
 
         override fun onCharacteristicWrite(
@@ -583,6 +640,46 @@ class BleWatchManager(private val context: Context) {
         override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 _liveState.update { it.copy(rssi = rssi) }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readDisMetadata(gatt: BluetoothGatt) {
+        if (!hasConnectPermission()) return
+        val dis = gatt.getService(WatchProtocol.DIS_SERVICE_UUID) ?: return
+        val modelChar = dis.getCharacteristic(WatchProtocol.DIS_MODEL_CHAR_UUID)
+        if (modelChar != null) {
+            runCatching { gatt.readCharacteristic(modelChar) }
+            return
+        }
+        val hwChar = dis.getCharacteristic(WatchProtocol.DIS_HW_REV_CHAR_UUID)
+        if (hwChar != null) {
+            runCatching { gatt.readCharacteristic(hwChar) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleDisCharacteristicRead(
+        gatt: BluetoothGatt,
+        uuid: java.util.UUID,
+        value: ByteArray,
+        status: Int
+    ) {
+        if (status == BluetoothGatt.GATT_SUCCESS && value.isNotEmpty()) {
+            val text = String(value, Charsets.UTF_8).trim('\u0000', ' ', '\r', '\n')
+            when (uuid) {
+                WatchProtocol.DIS_MODEL_CHAR_UUID -> {
+                    _liveState.update { it.copy(disModel = text) }
+                    val hwChar = gatt.getService(WatchProtocol.DIS_SERVICE_UUID)
+                        ?.getCharacteristic(WatchProtocol.DIS_HW_REV_CHAR_UUID)
+                    if (hwChar != null && hasConnectPermission()) {
+                        runCatching { gatt.readCharacteristic(hwChar) }
+                    }
+                }
+                WatchProtocol.DIS_HW_REV_CHAR_UUID -> {
+                    _liveState.update { it.copy(disHwRev = text) }
+                }
             }
         }
     }

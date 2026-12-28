@@ -1,6 +1,8 @@
 package com.xiaowatch.companion.ota
 
 import android.content.Context
+import com.xiaowatch.companion.protocol.WatchBoardSpec
+import com.xiaowatch.companion.protocol.WatchHardware
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -10,6 +12,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+
+data class FirmwareAsset(
+    val name: String,
+    val url: String,
+    val size: Long
+)
 
 data class GithubReleaseInfo(
     val tagName: String,
@@ -24,10 +32,38 @@ data class GithubReleaseInfo(
     val apkUrl: String = "",
     val apkName: String = "",
     val apkSize: Long = 0L,
-    val apkVersion: String = version
+    val apkVersion: String = version,
+    val firmwareAssets: List<FirmwareAsset> = emptyList()
 ) {
-    val hasOtaAsset: Boolean get() = otaZipUrl.isNotBlank()
+    val hasOtaAsset: Boolean get() = otaZipUrl.isNotBlank() || firmwareAssets.isNotEmpty()
     val hasApkAsset: Boolean get() = apkUrl.isNotBlank()
+
+    /**
+     * Select the best firmware OTA asset for a given XIAO board.
+     * Falls back to legacy `xiaowatch_ota.zip` only for `xiao_nrf52840` or unknown legacy targets.
+     */
+    fun selectFirmwareAsset(board: WatchBoardSpec): FirmwareAsset? {
+        val pool = firmwareAssets.ifEmpty {
+            if (otaZipUrl.isNotBlank()) listOf(FirmwareAsset(otaZipName, otaZipUrl, otaZipSize))
+            else emptyList()
+        }
+        if (pool.isEmpty()) return null
+
+        val specificTokens = board.assetTokens.filter { it != "xiaowatch_ota" }
+        val tokenMatch = pool.firstOrNull { asset ->
+            val lower = asset.name.lowercase()
+            specificTokens.any { tok -> lower.contains(tok) } &&
+                (lower.endsWith(".zip") || lower.endsWith(".bin"))
+        }
+        if (tokenMatch != null) return tokenMatch
+
+        val allowLegacyFallback = board.id == WatchHardware.XIAO_NRF52840.id ||
+            board.id == WatchHardware.UNKNOWN_XIAO.id
+        if (allowLegacyFallback && otaZipUrl.isNotBlank()) {
+            return FirmwareAsset(otaZipName, otaZipUrl, otaZipSize)
+        }
+        return null
+    }
 }
 
 /**
@@ -84,6 +120,7 @@ class FirmwareUpdateRepository(private val context: Context) {
             var bestApkUrl = ""
             var bestApkName = ""
             var bestApkSize = 0L
+            val fwAssets = mutableListOf<FirmwareAsset>()
 
             if (assets != null) {
                 for (i in 0 until assets.length()) {
@@ -91,6 +128,11 @@ class FirmwareUpdateRepository(private val context: Context) {
                     val name = a.optString("name", "")
                     val dlUrl = a.optString("browser_download_url", "")
                     val size = a.optLong("size", 0L)
+                    if (name.endsWith(".zip", ignoreCase = true) ||
+                        (name.endsWith(".bin", ignoreCase = true) && name.contains("ota", ignoreCase = true))
+                    ) {
+                        fwAssets += FirmwareAsset(name = name, url = dlUrl, size = size)
+                    }
                     if (name.endsWith(".zip", ignoreCase = true)) {
                         val isOtaNamed = name.contains("ota", ignoreCase = true)
                         if (bestZipUrl.isEmpty() || (isOtaNamed && !bestZipName.contains("ota", ignoreCase = true))) {
@@ -125,7 +167,8 @@ class FirmwareUpdateRepository(private val context: Context) {
                 apkUrl = bestApkUrl,
                 apkName = bestApkName,
                 apkSize = bestApkSize,
-                apkVersion = if (bestApkName.isNotBlank()) extractApkVersion(bestApkName, cleanVer) else cleanVer
+                apkVersion = if (bestApkName.isNotBlank()) extractApkVersion(bestApkName, cleanVer) else cleanVer,
+                firmwareAssets = fwAssets
             )
         }
     }
@@ -187,16 +230,19 @@ class FirmwareUpdateRepository(private val context: Context) {
 
     suspend fun downloadOtaZip(
         info: GithubReleaseInfo,
-        onProgress: (Int) -> Unit
+        onProgress: (Int) -> Unit,
+        assetOverride: FirmwareAsset? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            require(info.otaZipUrl.isNotBlank()) {
+            val targetUrl = assetOverride?.url ?: info.otaZipUrl
+            val targetSize = assetOverride?.size ?: info.otaZipSize
+            require(targetUrl.isNotBlank()) {
                 "Release ${info.tagName} does not include an OTA .zip asset yet."
             }
             val dir = File(context.cacheDir, "ota").apply { mkdirs() }
             val safeName = info.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val dest = File(dir, "xiaowatch_$safeName.zip")
-            downloadUrlToFile(info.otaZipUrl, info.otaZipSize, dest, onProgress)
+            downloadUrlToFile(targetUrl, targetSize, dest, onProgress)
             dest
         }
     }

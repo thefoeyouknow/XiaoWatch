@@ -18,6 +18,7 @@ import com.xiaowatch.companion.data.UserPrefs
 import com.xiaowatch.companion.ota.AppUpdateUiState
 import com.xiaowatch.companion.ota.GithubReleaseInfo
 import com.xiaowatch.companion.ota.OtaUiState
+import com.xiaowatch.companion.ota.UpdateNotificationManager
 import com.xiaowatch.companion.protocol.WatchAlarm
 import com.xiaowatch.companion.protocol.WatchConfigPatch
 import com.xiaowatch.companion.protocol.WatchProtocol
@@ -395,6 +396,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMediaBridge(enabled: Boolean) {
         viewModelScope.launch { container.prefs.setMediaBridgeEnabled(enabled) }
+    }
+
+    fun setUpdateNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            container.prefs.setUpdateNotificationsEnabled(enabled)
+            if (!enabled) {
+                UpdateNotificationManager.cancelAll(app)
+            }
+        }
     }
 
     fun setAllowAllApps(allowAll: Boolean) {
